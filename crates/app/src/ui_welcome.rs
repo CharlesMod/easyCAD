@@ -293,6 +293,16 @@ pub fn wizard_window(app: &mut EasyCadApp, ui: &mut Ui) {
                         }
                     }
                     ui.add_space(8.0);
+                    let step = w.board.as_ref().is_some_and(|b| matches!(b.kind, crate::wizard::BoardKind::Step));
+                    if step {
+                        ui.checkbox(&mut w.settings.enclosure, "Generate enclosure")
+                            .on_hover_text("Off: just import the board, as a locked reference body, with no enclosure around it");
+                        ui.add_space(4.0);
+                    } else {
+                        w.settings.enclosure = true;
+                    }
+                    let enclosure = w.settings.enclosure;
+                    ui.add_enabled_ui(enclosure, |ui| {
                     ui.horizontal_top(|ui| {
                         // preview
                         let (r, _) = ui.allocate_exact_size(vec2(270.0, 210.0), Sense::hover());
@@ -365,23 +375,24 @@ pub fn wizard_window(app: &mut EasyCadApp, ui: &mut Ui) {
                             }
                         }
                     }
+                    });
                     if let (Some(e), Some(_)) = (&w.error, &w.board) {
                         ui.add_space(6.0);
                         ui.label(RichText::new(e).size(12.0).color(theme::ORANGE_SOFT));
                     }
                     ui.add_space(10.0);
-                    if w.board.as_ref().is_some_and(|b| !b.components.is_empty()) {
+                    if enclosure && w.board.as_ref().is_some_and(|b| !b.components.is_empty()) {
                         ui.checkbox(&mut w.settings.fill_top, "Lid follows the parts")
                             .on_hover_text("The lid is solid down to the board, holding it in place, with pockets over the parts (thicker where the parts are low), instead of an even shell");
                     }
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut w.settings.components, "Base and Lid as components")
+                        ui.add_enabled(enclosure, egui::Checkbox::new(&mut w.settings.components, "Base and Lid as components"))
                             .on_hover_text("An assembly: the enclosure is the design master, split into Base and Lid components that follow its edits; a STEP board becomes a locked reference component");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = ui.add_enabled(
                                 w.board.is_some(),
                                 egui::Button::new(
-                                    RichText::new("  Create enclosure  ").color(theme::TEXT_STRONG),
+                                    RichText::new(if enclosure { "  Create enclosure  " } else { "  Import board  " }).color(theme::TEXT_STRONG),
                                 )
                                 .fill(theme::PRIMARY),
                             );
@@ -430,9 +441,11 @@ pub fn wizard_window(app: &mut EasyCadApp, ui: &mut Ui) {
                     st.last_profile = Some(w.settings.profile.clone());
                     st.save();
                     app.load(doc, None);
-                    app.toast(format!(
-                        "Enclosure from {src}: every size is a parameter on the right"
-                    ));
+                    app.toast(if w.settings.enclosure {
+                        format!("Enclosure from {src}: every size is a parameter on the right")
+                    } else {
+                        format!("Imported {src} as a locked reference body")
+                    });
                     return;
                 }
                 Err(e) => w.error = Some(e),

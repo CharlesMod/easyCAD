@@ -487,6 +487,9 @@ pub struct Settings {
     /// The lid follows the parts: it is solid down to the board (holding the
     /// board down), with pockets over the parts, instead of an even shell.
     pub fill_top: bool,
+    /// Build the enclosure. Off: the document is just the board (STEP boards),
+    /// imported as a locked reference body, like File > Import.
+    pub enclosure: bool,
 }
 
 impl Settings {
@@ -539,6 +542,7 @@ impl Settings {
             exposed: Vec::new(),
             proud: "1".into(),
             fill_top: false,
+            enclosure: true,
         }
     }
 }
@@ -557,8 +561,27 @@ fn param(doc: &mut Document, name: &str, expr: &str, comment: &str) -> Result<()
     Ok(())
 }
 
+/// The board alone, no enclosure: a STEP board as a locked reference body in
+/// its file coordinates, exactly as File > Import brings it in.
+pub fn board_only(board: &Board, s: &Settings) -> Result<Document, String> {
+    if !matches!(board.kind, BoardKind::Step) {
+        return Err("a DXF outline has no 3D board to import: pick a STEP board, or build the enclosure".into());
+    }
+    let name = match s.name.trim() {
+        "" | "enclosure" => if board.name.is_empty() { "PCB" } else { board.name.as_str() },
+        n => n,
+    };
+    let mut doc = Document::new_with_profile(name, &s.profile);
+    let body = if board.name.is_empty() { "PCB" } else { board.name.as_str() };
+    doc.import_step(body, board.bytes.clone(), true);
+    Ok(doc)
+}
+
 /// Build the document. Pure (no GUI), so it is tested directly.
 pub fn build(board: &Board, s: &Settings) -> Result<Document, String> {
+    if !s.enclosure {
+        return board_only(board, s);
+    }
     let mut doc = Document::new_with_profile(if s.name.trim().is_empty() { "enclosure" } else { s.name.trim() }, &s.profile);
     let molded = doc.data.profile().kind == ProcessKind::Molded;
     let src = board.source_label();
@@ -1252,6 +1275,21 @@ mod tests {
             let r = doc.regenerate().clone();
             assert!(r.errors().is_empty(), "{k:?} after edit: {:?}", r.errors());
         }
+    }
+
+    #[test]
+    fn board_only_imports_just_the_board() {
+        let dir = std::env::temp_dir().join(format!("cw-wizard-bo-{}", std::process::id()));
+        let board = Board::read(&write(&dir, "board.step", &crate::sample::pcb_step())).unwrap();
+        let s = Settings { enclosure: false, ..Settings::new("FDM 0.4 generic") };
+        let mut doc = build(&board, &s).unwrap();
+        assert_eq!(doc.data.features.len(), 1, "{:?}", doc.data.features.iter().map(|f| f.kind.label()).collect::<Vec<_>>());
+        assert!(matches!(doc.data.features[0].kind, FeatureKind::ImportStep { reference: true, .. }));
+        assert!(doc.data.components.iter().all(|c| c.name != "Base" && c.name != "Lid"));
+        let r = doc.regenerate().clone();
+        assert!(r.errors().is_empty(), "{:?}", r.errors());
+        let dxf = Board::read(&write(&dir, "board.dxf", &crate::sample::board_dxf())).unwrap();
+        assert!(build(&dxf, &s).is_err());
     }
 
     #[test]
