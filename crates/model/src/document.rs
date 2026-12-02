@@ -590,6 +590,11 @@ impl Document {
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
+    /// Forget undo and redo (the current state becomes the starting point).
+    pub fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
@@ -693,7 +698,7 @@ impl Document {
         self.edit(&format!("Import {name}"), |d| {
             let id = ImportId(d.alloc());
             d.imports.push(ImportEntry { id, import: Import { name: name.into(), kind: ImportKind::Step, blob, size } });
-            let f = d.add_feature(name, FeatureKind::ImportStep { import: id, reference, translate: glam::DVec3::ZERO });
+            let f = d.add_feature(name, FeatureKind::ImportStep { import: id, reference, translate: glam::DVec3::ZERO, excluded_parts: Vec::new() });
             Ok::<_, DocError>((id, f))
         })
         .unwrap()

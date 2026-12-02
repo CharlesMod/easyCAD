@@ -148,6 +148,10 @@ rust::String write_step_asm(const Shape &shapes, rust::Slice<const AsmNode> node
 std::unique_ptr<Shape> read_step_asm(rust::Str data, rust::Vec<AsmNode> &nodes, rust::Vec<AsmLink> &links,
                                      rust::Vec<double> &mats, rust::Vec<uint32_t> &roots);
 std::unique_ptr<Shape> read_step_file(rust::Str path);
+std::unique_ptr<Shape> read_iges_file(rust::Str path);
+std::unique_ptr<Shape> read_brep_file(rust::Str path);
+void write_iges_file(const Shape &s, rust::Str path);
+void write_brep_file(const Shape &s, rust::Str path);
 std::unique_ptr<Shape> read_step_str(rust::Str data);
 void write_step_file(const Shape &s, rust::Str path);
 rust::String write_step_str(const Shape &s);

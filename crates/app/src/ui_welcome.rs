@@ -152,7 +152,7 @@ pub fn welcome(app: &mut EasyCadApp, ui: &mut Ui, rect: Rect) {
                     }
                     ui.add_space(6.0);
                     ui.columns(2, |c| {
-                        if big(&mut c[0], "Open…", "a .ecad document", false).clicked() {
+                        if big(&mut c[0], "Open…", "a document or CAD file", false).clicked() {
                             app.open_dialog_file();
                         }
                         if big(&mut c[1], "Sample", "the sensor-node box", false).clicked() {

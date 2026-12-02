@@ -199,7 +199,8 @@ pub fn viewport(app: &mut EasyCadApp, ui: &mut Ui) {
     }
     let hover = resp.hover_pos();
     let datum_pick = crate::datum_ui::interact(app, &resp, rect);
-    let picking = app.plane_pick.is_some() || datum_pick;
+    let inspect_pick = crate::ui_inspect::interact(app, ui, &resp, rect);
+    let picking = app.plane_pick.is_some() || datum_pick || inspect_pick;
     crate::plane_pick::interact(app, ui, &resp, rect);
     if let Some(p) = hover {
         let (scroll, raw) = ui.input(|i| {
@@ -373,6 +374,7 @@ pub fn viewport(app: &mut EasyCadApp, ui: &mut Ui) {
     crate::region_pick::paint(app, &painter, rect, hover);
     crate::plane_pick::paint_labels(app, &painter, rect);
     crate::datum_ui::paint(app, &painter, rect);
+    crate::ui_inspect::paint(app, &painter, rect);
 
     // edge highlights (thick lines over the image)
     if let Some(m) = &model {
@@ -469,6 +471,7 @@ pub fn viewport(app: &mut EasyCadApp, ui: &mut Ui) {
     crate::ui_mates::free_motion(app, ui, rect);
     crate::ui_mates::mate_card(app, ui, rect);
     crate::ui_interference::card(app, ui, rect);
+    crate::ui_inspect::card(app, ui, rect);
     if !picking {
         crate::ui_welcome::welcome(app, ui, rect);
     }
@@ -801,6 +804,7 @@ fn build_frame(
                 });
             }
         }
+        highlights.extend(crate::ui_inspect::face_highlights(app, m));
         if let Some(c) = app.stack.current() {
             let hidden = app.stack.current_is_hidden();
             if let Some(mesh) = mesh_of(m, c.key.body) {
@@ -1751,6 +1755,10 @@ fn context_menu(app: &mut EasyCadApp, ui: &mut Ui) {
     let edges = sel.iter().any(|k| matches!(k.kind, PickKind::Edge(_)));
     let faces = sel.iter().any(|k| matches!(k.kind, PickKind::Face(_)));
     if edges || faces {
+        if ui.button("Measure / Inspect   Shift+I").clicked() {
+            app.toggle_inspect();
+            ui.close();
+        }
         if ui.button("Fillet…   F").clicked() {
             app.open_dialog(crate::dialogs::DialogKind::Fillet);
             ui.close();
@@ -1761,6 +1769,33 @@ fn context_menu(app: &mut EasyCadApp, ui: &mut Ui) {
         }
     }
     if faces {
+        // Right-clicking a face of a multi-part reference STEP lets the user hide/remove that sub-part directly.
+        if let Some((fid, pidx, short)) = sel.first().and_then(|k| {
+            let PickKind::Face(fi) = k.kind else { return None };
+            let m = app.model.as_deref()?;
+            let mb = m.meshed(k.body)?;
+            if !mb.body.reference {
+                return None;
+            }
+            let app_info = mb.body.appearance()?;
+            if app_info.parts.len() <= 1 {
+                return None;
+            }
+            let pidx = *app_info.face_part.get(fi as usize)?;
+            let pname = app_info.parts.get(pidx as usize)?.name.as_str();
+            let short = pname.split('~').next().filter(|s| !s.is_empty()).unwrap_or(pname);
+            let is_step = app.view().features.iter().any(|f| {
+                f.id == k.body.feature
+                    && matches!(f.kind, easycad_model::feature::FeatureKind::ImportStep { .. })
+            });
+            is_step.then(|| (k.body.feature, pidx, short.to_string()))
+        }) {
+            if ui.button(format!("Hide / remove STEP part \"{short}\"")).clicked() {
+                app.toggle_step_part(fid, pidx, &short);
+                ui.close();
+            }
+            ui.separator();
+        }
         if ui.button("Sketch on face   S").clicked() {
             app.open_sketch_on_selection();
             ui.close();

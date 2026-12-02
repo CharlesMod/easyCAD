@@ -457,6 +457,7 @@ pub enum Icon {
     Construct,
     Axis,
     Point,
+    Measure,
 }
 
 /// Paint an icon in a `size`² box (24-unit design grid like the mock's SVGs).
@@ -692,6 +693,13 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(12.0, 17.0), (12.0, 21.0)]);
             line(&[(3.0, 12.0), (7.0, 12.0)]);
             line(&[(17.0, 12.0), (21.0, 12.0)]);
+        }
+        Icon::Measure => {
+            // Diagonal ruler with tick marks (Fusion-style Inspect icon)
+            closed(&[(3.0, 16.5), (16.5, 3.0), (21.0, 7.5), (7.5, 21.0)]);
+            line(&[(7.0, 12.5), (9.5, 15.0)]);
+            line(&[(10.2, 9.3), (12.0, 11.1)]);
+            line(&[(13.4, 6.1), (15.9, 8.6)]);
         }
     }
 }

@@ -685,7 +685,7 @@
   },
   {
     "name": "open_document",
-    "description": "Open a .ecad document folder in the app. Refused when the open document has unsaved changes unless discard_unsaved is true (ask the user first).",
+    "description": "Open a .ecad document folder in the app, or a CAD file (STEP, IGES, BREP, STL, OBJ, glTF, Fusion .f3d / .fxd) as a new unsaved document with its geometry as editable bodies centred on X/Y and resting on Z = 0. Refused when the open document has unsaved changes unless discard_unsaved is true (ask the user first).",
     "inputSchema": {
       "type": "object",
       "properties": {

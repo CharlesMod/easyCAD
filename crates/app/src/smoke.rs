@@ -159,6 +159,25 @@ pub fn run(dir: &Path) -> Result<Vec<String>, String> {
     }
     log.push("ok  drawing saved and reopened".into());
 
+    // Open a CAD file: a new document, editable bodies on the ground at the origin
+    let cad = dir.join("open-me.step");
+    std::fs::write(&cad, crate::sample::pcb_step()).map_err(|e| e.to_string())?;
+    app.open_any(&cad)?;
+    settle(&mut app, "opened STEP")?;
+    {
+        let r = app.doc.regenerate();
+        let boxes: Vec<_> = r.bodies.iter().filter_map(|b| b.bbox().ok().map(|bb| (b.reference, bb))).collect();
+        if boxes.is_empty() || boxes.iter().any(|(reference, _)| *reference) {
+            return Err("opened STEP: no editable bodies".into());
+        }
+        let lo = boxes.iter().fold(f64::MAX, |m, (_, b)| m.min(b.min.z));
+        let (x0, x1) = boxes.iter().fold((f64::MAX, f64::MIN), |(a, z), (_, b)| (a.min(b.min.x), z.max(b.max.x)));
+        if lo.abs() > 1e-3 || (x0 + x1).abs() > 1e-3 {
+            return Err(format!("opened STEP not on the ground at the origin (z {lo}, x {x0}..{x1})"));
+        }
+        log.push(format!("ok  opened a STEP as {} editable bodies at the origin", boxes.len()));
+    }
+
     // assembly: the wizard's Base + Lid + board, saved, reopened, exported three ways
     let step = dir.join("board.step");
     std::fs::write(&step, crate::sample::pcb_step()).map_err(|e| e.to_string())?;

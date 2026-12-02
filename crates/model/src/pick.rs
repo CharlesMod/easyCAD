@@ -305,12 +305,21 @@ fn edge_slack(tol: EdgeTolerance, t: f32, defl: f32, adjacent_known: bool) -> f3
 
 /// Picker over several bodies.
 pub struct Picker {
-    pub bodies: Vec<BodyPicker>,
+    pub bodies: Vec<std::sync::Arc<BodyPicker>>,
 }
 
 impl Picker {
     pub fn new<'a>(meshes: impl IntoIterator<Item = (BodyId, &'a Mesh)>) -> Self {
-        Picker { bodies: meshes.into_iter().map(|(id, m)| BodyPicker::new(id, m)).collect() }
+        Picker {
+            bodies: meshes
+                .into_iter()
+                .map(|(id, m)| std::sync::Arc::new(BodyPicker::new(id, m)))
+                .collect(),
+        }
+    }
+
+    pub fn from_bodies(bodies: Vec<std::sync::Arc<BodyPicker>>) -> Self {
+        Picker { bodies }
     }
 
     /// Every face and edge along the ray, nearest first. Repeated hits of the same

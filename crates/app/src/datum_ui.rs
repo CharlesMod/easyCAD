@@ -725,7 +725,7 @@ pub fn pick(app: &EasyCadApp, pos: Pos2, rect: Rect, acc: Accept) -> Option<Pick
         if acc.has(Accept::POINT) {
             let mut near: Vec<(f32, DVec3)> = Vec::new();
             for b in m.bodies.iter().filter(|b| app.body_visible(b.body.id)) {
-                for e in &b.edges {
+                for e in b.edges.iter() {
                     for v in [e.start, e.end] {
                         if let Some(s) = scr(app, rect, v) {
                             let dist = s.distance(pos);

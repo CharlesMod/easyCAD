@@ -1166,8 +1166,11 @@ impl Dialog {
                         target: e.target,
                     });
                 }
-                // auto Cut from a sketch: |distance| the other way round
-                let back = e.auto && neg;
+                // negative distance on a non-symmetric extrude runs |distance| the other way
+                let back = neg && !e.symmetric;
+                if (e.auto || back) && v.is_some_and(|v| v.abs() < EXTRUDE_DEAD) {
+                    return Err("distance is too small".into());
+                }
                 one(FeatureKind::Extrude {
                     sketch: e.sketch.ok_or("pick a sketch with a closed profile")?,
                     profiles: region_sel(&e.profiles)?,

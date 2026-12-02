@@ -312,6 +312,15 @@ impl Sketch {
             .collect();
         let cs = std::mem::take(&mut self.constraints);
         self.constraints = cs.iter().filter_map(|c| c.remap(&pf, &ef)).collect();
+        let ps = std::mem::take(&mut self.proj_srcs);
+        self.proj_srcs = ps
+            .into_iter()
+            .filter_map(|mut s| {
+                let mapped: Option<Vec<EntityId>> = s.entities.iter().map(|e| ef(*e)).collect();
+                s.entities = mapped?;
+                (!s.entities.is_empty()).then_some(s)
+            })
+            .collect();
         map
     }
 

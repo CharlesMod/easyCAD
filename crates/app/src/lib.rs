@@ -33,6 +33,7 @@ pub mod ui_assembly;
 pub mod ui_bom;
 pub mod ui_drawing;
 pub mod ui_gizmo;
+pub mod ui_inspect;
 pub mod ui_interference;
 pub mod ui_mates;
 pub mod ui_overhang;

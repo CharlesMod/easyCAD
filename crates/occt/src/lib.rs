@@ -775,6 +775,14 @@ impl Shape {
     pub fn read_step(path: &std::path::Path) -> Result<Shape> {
         wrap(raw::read_step_file(&path.to_string_lossy()))
     }
+    /// Read an IGES file (.igs / .iges), all roots as one shape.
+    pub fn read_iges(path: &std::path::Path) -> Result<Shape> {
+        wrap(raw::read_iges_file(&path.to_string_lossy()))
+    }
+    /// Read an OpenCascade native .brep file.
+    pub fn read_brep(path: &std::path::Path) -> Result<Shape> {
+        wrap(raw::read_brep_file(&path.to_string_lossy()))
+    }
     /// Read a STEP with its assembly tree flattened to leaf solids, keeping each
     /// solid's name and colour. The compound's children follow `parts`.
     pub fn read_step_xcaf(data: &str) -> Result<(Shape, Vec<StepPart>)> {
@@ -818,6 +826,12 @@ impl Shape {
     }
     pub fn read_step_str(data: &str) -> Result<Shape> {
         wrap(raw::read_step_str(data))
+    }
+    pub fn write_iges(&self, path: &std::path::Path) -> Result<()> {
+        Ok(raw::write_iges_file(self.r(), &path.to_string_lossy())?)
+    }
+    pub fn write_brep(&self, path: &std::path::Path) -> Result<()> {
+        Ok(raw::write_brep_file(self.r(), &path.to_string_lossy())?)
     }
     pub fn write_step(&self, path: &std::path::Path) -> Result<()> {
         Ok(raw::write_step_file(self.r(), &path.to_string_lossy())?)

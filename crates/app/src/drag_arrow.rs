@@ -101,13 +101,16 @@ pub fn value_text(v: f64) -> String {
     }
 }
 
-fn profile_center(sk: &easycad_model::sketch::Sketch) -> Option<glam::DVec2> {
+fn profile_center(
+    sk: &easycad_model::sketch::Sketch,
+    sel: &easycad_model::feature::ProfileSel,
+) -> Option<glam::DVec2> {
     use easycad_model::geom::Segment2::*;
     let mut lo = glam::DVec2::splat(f64::MAX);
     let mut hi = glam::DVec2::splat(f64::MIN);
     let mut any = false;
-    for pr in &sk.profiles().profiles {
-        for s in &pr.outer {
+    let mut add_loop = |segs: &[easycad_model::geom::Segment2]| {
+        for s in segs {
             let pts: Vec<glam::DVec2> = match *s {
                 Line { a, b } => vec![a, b],
                 Arc { start, end, .. } => vec![start, end],
@@ -120,6 +123,21 @@ fn profile_center(sk: &easycad_model::sketch::Sketch) -> Option<glam::DVec2> {
                 hi = hi.max(p);
                 any = true;
             }
+        }
+    };
+    let regions = sk.regions();
+    let picked = easycad_model::regions::selected_regions(sel, sk, &regions);
+    if !picked.is_empty() {
+        for i in picked {
+            add_loop(&regions[i].outer);
+        }
+    } else if !regions.is_empty() {
+        for r in &regions {
+            add_loop(&r.outer);
+        }
+    } else {
+        for pr in &sk.profiles().profiles {
+            add_loop(&pr.outer);
         }
     }
     any.then(|| (lo + hi) * 0.5)
@@ -143,16 +161,17 @@ pub fn spec(app: &EasyCadApp) -> Option<Spec> {
         Body::Extrude(e) => {
             let sk = view.sketch(e.sketch?)?;
             let value = crate::widgets::eval(&e.distance.text, &vals).ok()?;
-            let c = profile_center(sk)?;
+            let c = profile_center(sk, &e.profiles)?;
             let n = sk.plane.normal.normalize();
+            let signed = e.auto || !e.symmetric;
             // A symmetric extrude runs value/2 each way: the arrow marks the far (+) face.
             Some(Spec {
                 base: sk.plane.to_world(c),
                 dir: if e.reverse { -n } else { n },
                 per: if e.symmetric { 0.5 } else { 1.0 },
                 value,
-                min: if e.auto { f64::MIN } else { 0.1 },
-                dead: if e.auto { crate::dialogs::EXTRUDE_DEAD * 2.0 } else { 0.0 },
+                min: if signed { f64::MIN } else { 0.1 },
+                dead: if signed { crate::dialogs::EXTRUDE_DEAD * 2.0 } else { 0.0 },
             })
         }
         Body::Datum(dd) if dd.kind == crate::datum_ui::DatumKind::PlaneOffset => {

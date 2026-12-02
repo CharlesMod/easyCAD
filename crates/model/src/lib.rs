@@ -14,6 +14,7 @@ pub mod geom;
 pub mod joint;
 pub mod library;
 pub mod meshbody;
+pub mod open;
 pub mod overhang;
 pub mod params;
 pub mod pick;

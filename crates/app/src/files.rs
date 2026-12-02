@@ -12,6 +12,9 @@ pub enum Kind {
     Save,
     OpenFile,
     OpenFolder,
+    /// A file (system dialog) or, typed into the in-app prompt, a folder too:
+    /// Open takes CAD files and `.ecad` document folders.
+    OpenAny,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +44,17 @@ impl Request {
             title: title.into(),
             kind: Kind::OpenFile,
             filters: vec![(filter.into(), exts.iter().map(|e| e.to_string()).collect())],
+            file_name: String::new(),
+            dir: None,
+        }
+    }
+    /// Like [`Request::open`] with several filters; the in-app prompt also
+    /// accepts a folder.
+    pub fn open_any(title: &str, filters: &[(&str, Vec<&str>)]) -> Request {
+        Request {
+            title: title.into(),
+            kind: Kind::OpenAny,
+            filters: filters.iter().map(|(l, e)| (l.to_string(), e.iter().map(|e| e.to_string()).collect())).collect(),
             file_name: String::new(),
             dir: None,
         }
@@ -96,7 +110,7 @@ pub fn native(req: &Request) -> Pick {
     let t0 = Instant::now();
     let r = match req.kind {
         Kind::Save => d.save_file(),
-        Kind::OpenFile => d.pick_file(),
+        Kind::OpenFile | Kind::OpenAny => d.pick_file(),
         Kind::OpenFolder => d.pick_folder(),
     };
     match r {
@@ -212,6 +226,12 @@ impl PathPrompt {
             Kind::OpenFolder => {
                 if !p.is_dir() {
                     return Err("no such folder".into());
+                }
+                Ok(p)
+            }
+            Kind::OpenAny => {
+                if !p.exists() {
+                    return Err("no such file or folder".into());
                 }
                 Ok(p)
             }

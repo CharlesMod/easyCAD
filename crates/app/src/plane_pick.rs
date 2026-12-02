@@ -29,6 +29,8 @@ pub enum Target {
 #[derive(Clone, Debug, Default)]
 pub struct PlanePick {
     pub hover: Option<Target>,
+    /// Hash of the last raycast inputs so idle frames skip redundant picking.
+    pub hover_key: Option<u64>,
     /// The document had no geometry when the pick began: geometry arriving later
     /// (an import, a wizard, Claude) ends the pick, the planes having served.
     pub scene_was_empty: bool,
@@ -47,15 +49,24 @@ pub fn half_size(app: &EasyCadApp) -> f64 {
     bb.map(|b| (b.size().max_element() * 0.6).max(30.0)).unwrap_or(40.0)
 }
 
-/// The plane of a planar face (`None` for any other surface).
+/// The plane of a planar face (`None` for any other surface), in the view frame.
 pub fn face_plane(m: &Output, body: BodyId, face: u32) -> Option<Plane> {
     let info = m.meshed(body)?.faces.get(face as usize)?;
     if info.kind != SurfaceKind::Plane {
         return None;
     }
-    let n = info.normal;
-    let x = if n.z.abs() > 0.9 { glam::DVec3::X } else { glam::DVec3::Z.cross(n) };
-    Some(Plane::new(n * info.point.dot(n), x, n))
+    let xf = m.xf(body);
+    let n = xf.transform_vector3(info.normal).normalize_or_zero();
+    if n == glam::DVec3::ZERO {
+        return None;
+    }
+    let pt = xf.transform_point3(info.point);
+    let x = if n.z.abs() > 0.9 {
+        glam::DVec3::X
+    } else {
+        glam::DVec3::Z.cross(n).normalize()
+    };
+    Some(Plane::new(n * pt.dot(n), x, n))
 }
 
 fn square_mesh(pl: &Plane, h: f64) -> Mesh {
@@ -149,12 +160,13 @@ pub fn target_at(app: &EasyCadApp, o: Vec3, d: Vec3, tol: easycad_model::pick::E
         }
     }
     if let Some(m) = app.model.as_deref() {
-        for hit in m.pick_all(o, d, tol, &|_| false) {
+        for hit in m.pick_all_any(o, d, tol, &|_| false) {
             if let easycad_model::pick::HitKind::Face(f) = hit.kind {
                 if !app.body_visible(hit.body) || face_plane(m, hit.body, f).is_none() {
                     continue;
                 }
-                if best.as_ref().is_none_or(|b| hit.t < b.0) {
+                // prefer a flat model face on a near-tie with an origin plane (e.g. a face on Z = 0)
+                if best.as_ref().is_none_or(|b| hit.t <= b.0 + 1e-3) {
                     best = Some((hit.t, Target::Face(hit.body, f)));
                 }
                 break; // nearest planar face only
@@ -174,26 +186,47 @@ pub fn interact(app: &mut EasyCadApp, ui: &Ui, resp: &egui::Response, rect: Rect
         app.plane_pick = None;
         return;
     }
-    let hover = resp.hover_pos().map(|p| {
+    let prev_hover = app.plane_pick.as_ref().and_then(|pp| pp.hover.clone());
+    let prev_key = app.plane_pick.as_ref().and_then(|pp| pp.hover_key);
+    let hover_pos = resp.hover_pos();
+    let new_key = hover_pos.map(|p| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (p.x.to_bits(), p.y.to_bits(), size.x.to_bits(), size.y.to_bits()).hash(&mut h);
         let l = p - rect.min;
         let (o, d) = app.camera.ray(Vec2::new(l.x, l.y), size);
-        let tol = if app.camera.ortho {
-            easycad_model::pick::EdgeTolerance::ortho(app.camera.world_per_point(size.y) * 5.0)
-        } else {
-            easycad_model::pick::EdgeTolerance::perspective(5.0, app.camera.fov_y, size.y)
-        };
-        target_at(app, o, d, tol)
+        [o.x, o.y, o.z, d.x, d.y, d.z].map(f32::to_bits).hash(&mut h);
+        let mptr = app.model.as_ref().map(|m| Arc::as_ptr(m) as usize).unwrap_or(0);
+        (mptr, app.camera.ortho, app.hidden.len()).hash(&mut h);
+        h.finish()
     });
-    let target = hover.flatten();
+    let target = if new_key == prev_key {
+        prev_hover.clone()
+    } else {
+        hover_pos.and_then(|p| {
+            let l = p - rect.min;
+            let (o, d) = app.camera.ray(Vec2::new(l.x, l.y), size);
+            let tol = if app.camera.ortho {
+                easycad_model::pick::EdgeTolerance::ortho(app.camera.world_per_point(size.y) * 5.0)
+            } else {
+                easycad_model::pick::EdgeTolerance::perspective(5.0, app.camera.fov_y, size.y)
+            };
+            target_at(app, o, d, tol)
+        })
+    };
     if let Some(pp) = &mut app.plane_pick {
         pp.hover = target.clone();
+        pp.hover_key = new_key;
+    }
+    if target != prev_hover {
+        ui.ctx().request_repaint();
     }
     if resp.clicked_by(egui::PointerButton::Primary) {
         if let Some(t) = target {
             app.start_sketch_on_target(&t);
+            ui.ctx().request_repaint();
         }
     }
-    ui.ctx().request_repaint();
 }
 
 /// Origin-plane labels, painted over the 3D image.
@@ -226,7 +259,7 @@ pub fn resolve(app: &EasyCadApp, t: &Target) -> Option<(Plane, Option<BodyId>)> 
         Target::Datum(f) => crate::datum_ui::plane_of(app, *f).map(|p| (p, None)),
         Target::Face(b, f) => {
             let m = app.model.as_deref()?;
-            face_plane(m, *b, *f).map(|p| (p, Some(*b)))
+            face_plane(m, *b, *f).map(|p| (p, m.is_active_body(*b).then_some(*b)))
         }
     }
 }

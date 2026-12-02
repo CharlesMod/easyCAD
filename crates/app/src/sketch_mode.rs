@@ -235,8 +235,9 @@ pub struct SketchSession {
     pub cursor: DVec2,
     pub projected: Vec<Vec<DVec2>>,
     /// The model edge each projected polyline comes from (exact projection), with
-    /// its 3D samples.
-    pub projected_src: Vec<Option<(easycad_model::feature::BodyId, easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)>>,
+    /// its 3D samples (`Some(body)` for an active body that stays linked on regen,
+    /// `None` for a context body in another assembly occurrence).
+    pub projected_src: Vec<Option<(Option<easycad_model::feature::BodyId>, easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)>>,
     /// The model faces seen in the sketch plane (empty in slice mode).
     pub projected_faces: Vec<ProjFace>,
     /// "Slice body at sketch plane": cut faces (triangles) and their outlines, in
@@ -771,7 +772,14 @@ impl SketchSession {
             let n0 = self.sketch.entities.len();
             if let Some((body, info, samples)) = self.projected_src.get(i).cloned().flatten() {
                 // exact: lines stay lines, circles facing the plane stay circles
-                self.sketch.project_edge_from(body, &info, Some(&samples), false);
+                match body {
+                    Some(b) => {
+                        self.sketch.project_edge_from(b, &info, Some(&samples), false);
+                    }
+                    None => {
+                        self.sketch.project_edge(&info, Some(&samples), false);
+                    }
+                }
             } else if let Some(pl) = self.projected.get(i).cloned() {
                 let first = self.sketch.points.len() as u32;
                 let mut prev = None;
@@ -799,6 +807,83 @@ impl SketchSession {
             self.resolve();
         }
         done
+    }
+
+    /// Automatically project every boundary edge of model face `(body, face)` into
+    /// this sketch. Pushes one undo step first so Ctrl+Z removes it in one stroke,
+    /// and individual projected entities (or all of them via `clear_projected`) can
+    /// be removed manually in sketch mode.
+    pub fn auto_project_face(
+        &mut self,
+        m: &crate::worker::Output,
+        body: easycad_model::feature::BodyId,
+        face: u32,
+    ) -> usize {
+        let Some(mb) = m.meshed(body) else { return 0 };
+        let Some(mesh) = mb.mesh.as_ref() else { return 0 };
+        let xf = m.xf(body);
+        let active = m.is_active_body(body);
+        let mut to_project: Vec<(easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)> = Vec::new();
+        let mut seen_edges = HashSet::new();
+        for e in &mesh.edges {
+            if !seen_edges.insert(e.edge) {
+                continue;
+            }
+            let Some(info) = mb.edges.get(e.edge as usize) else { continue };
+            if !info.faces.contains(&face) {
+                continue;
+            }
+            let samples: Vec<glam::DVec3> = e
+                .points
+                .iter()
+                .map(|p| xf.transform_point3(glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)))
+                .collect();
+            let info_xf = transform_edge_info(info, xf);
+            to_project.push((info_xf, samples));
+        }
+        if to_project.is_empty() {
+            return 0;
+        }
+        self.push_undo();
+        let mut done = 0;
+        for (info, samples) in to_project {
+            let n0 = self.sketch.entities.len();
+            if active {
+                self.sketch.project_edge_from(body, &info, Some(&samples), false);
+            } else {
+                self.sketch.project_edge(&info, Some(&samples), false);
+            }
+            if self.sketch.entities.len() > n0 {
+                done += 1;
+            }
+        }
+        if done == 0 {
+            self.pop_undo();
+        } else {
+            self.entity_layer.resize(self.sketch.entities.len(), None);
+            self.resolve();
+        }
+        done
+    }
+
+    /// Remove all projected entities from the sketch as one undo step.
+    pub fn clear_projected(&mut self) -> usize {
+        let rm: HashSet<EntityId> = self
+            .sketch
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.projected)
+            .map(|(i, _)| EntityId(i as u32))
+            .collect();
+        if rm.is_empty() {
+            return 0;
+        }
+        let n = rm.len();
+        self.push_undo();
+        self.remove_entities(&rm);
+        self.resolve();
+        n
     }
 
     pub fn status(&self) -> (Color32, String) {
@@ -2046,10 +2131,29 @@ fn slice_model(m: &crate::worker::Output, plane: &Plane) -> Slice {
     (edges, caps, outline)
 }
 
-type Projected = (Vec<Vec<DVec2>>, Vec<Option<(easycad_model::feature::BodyId, easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)>>);
+type Projected = (
+    Vec<Vec<DVec2>>,
+    Vec<Option<(Option<easycad_model::feature::BodyId>, easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)>>,
+);
+
+/// Transform an `EdgeInfo` into the view frame by rigid transform `xf`.
+fn transform_edge_info(e: &easycad_model::occt::EdgeInfo, xf: glam::DAffine3) -> easycad_model::occt::EdgeInfo {
+    if xf == glam::DAffine3::IDENTITY {
+        return e.clone();
+    }
+    let mut out = e.clone();
+    out.midpoint = xf.transform_point3(e.midpoint);
+    out.tangent = xf.transform_vector3(e.tangent).normalize_or_zero();
+    out.start = xf.transform_point3(e.start);
+    out.end = xf.transform_point3(e.end);
+    out.circle = e.circle.map(|(c, ax, r)| {
+        (xf.transform_point3(c), xf.transform_vector3(ax).normalize_or_zero(), r)
+    });
+    out
+}
 
 /// Model edges seen in the sketch plane (mesh polylines for display) with the edge
-/// each comes from, for exact projection.
+/// each comes from, for exact projection (includes assembly context bodies).
 fn project_edges(m: &crate::worker::Output, plane: &Plane) -> Projected {
     let (mut v, mut src) = (Vec::new(), Vec::new());
     for b in &m.bodies {
@@ -2061,7 +2165,25 @@ fn project_edges(m: &crate::worker::Output, plane: &Plane) -> Projected {
                     .map(|p| glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64))
                     .collect();
                 v.push(p3.iter().map(|p| plane.to_local(*p)).collect());
-                src.push(b.edges.get(e.edge as usize).cloned().map(|info| (b.body.id, info, p3)));
+                src.push(b.edges.get(e.edge as usize).cloned().map(|info| (Some(b.body.id), info, p3)));
+            }
+        }
+    }
+    for c in &m.ctx {
+        if let Some(mesh) = &c.mb.mesh {
+            let xf = c.xf;
+            for e in &mesh.edges {
+                let p3: Vec<glam::DVec3> = e
+                    .points
+                    .iter()
+                    .map(|p| xf.transform_point3(glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)))
+                    .collect();
+                v.push(p3.iter().map(|p| plane.to_local(*p)).collect());
+                src.push(
+                    c.mb.edges
+                        .get(e.edge as usize)
+                        .map(|info| (None, transform_edge_info(info, xf), p3)),
+                );
             }
         }
     }
@@ -2089,14 +2211,14 @@ fn in_tri(q: DVec2, t: [DVec2; 3]) -> bool {
 fn project_faces(m: &crate::worker::Output, plane: &Plane, proj: &[Vec<DVec2>]) -> Vec<ProjFace> {
     let mut out = Vec::new();
     let mut base = 0;
-    for b in &m.bodies {
-        let Some(mesh) = &b.mesh else { continue };
+    let mut push_body = |b: &crate::worker::MeshedBody, xf: glam::DAffine3| {
+        let Some(mesh) = &b.mesh else { return };
         let mut faces: std::collections::BTreeMap<u32, ProjFace> = Default::default();
         for (k, tri) in mesh.indices.iter().enumerate() {
             let Some(&fid) = mesh.tri_face.get(k) else { continue };
             let p3 = tri.map(|i| {
                 let p = mesh.positions[i as usize];
-                glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+                xf.transform_point3(glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64))
             });
             let t = [plane.to_local(p3[0]), plane.to_local(p3[1]), plane.to_local(p3[2])];
             if (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() < 1e-9 {
@@ -2119,6 +2241,12 @@ fn project_faces(m: &crate::worker::Output, plane: &Plane, proj: &[Vec<DVec2>]) 
             }
         }
         base += mesh.edges.len();
+    };
+    for b in &m.bodies {
+        push_body(b, glam::DAffine3::IDENTITY);
+    }
+    for c in &m.ctx {
+        push_body(&c.mb, c.xf);
     }
     out
 }
@@ -2273,6 +2401,25 @@ fn right_panel(s: &mut SketchSession, ui: &mut Ui) -> bool {
         .clicked()
     {
         s.begin_move();
+    }
+    let proj_n = s.sketch.entities.iter().filter(|e| e.projected).count();
+    if proj_n > 0 {
+        if ui
+            .add_sized(
+                vec2(ui.available_width(), 26.0),
+                egui::Button::new(
+                    RichText::new(format!("Remove projected ({proj_n})"))
+                        .size(12.0)
+                        .color(theme::TEXT_DIM),
+                )
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::new(1.0, theme::BORDER_INPUT)),
+            )
+            .on_hover_text("Remove all projected face/edge geometry (or select individual projected lines and press Del)")
+            .clicked()
+        {
+            s.clear_projected();
+        }
     }
     theme::section_label(ui, "Constraints");
     let mut err = None;

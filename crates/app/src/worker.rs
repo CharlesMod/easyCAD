@@ -75,8 +75,8 @@ pub struct MeshedBody {
     /// Topology of the shape (indices match the mesh's face / edge ids).
     /// Per-vertex colours when the body carries an appearance (coloured STEP).
     pub colors: Option<Arc<Vec<[f32; 3]>>>,
-    pub faces: Vec<FaceInfo>,
-    pub edges: Vec<EdgeInfo>,
+    pub faces: Arc<Vec<FaceInfo>>,
+    pub edges: Arc<Vec<EdgeInfo>>,
 }
 
 /// A body placed by another occurrence (assemblies): drawn and picked in its
@@ -176,8 +176,15 @@ impl Output {
     /// Every face / edge along the ray over the active bodies and (when pickable)
     /// the context bodies, nearest first. `skip` filters context bodies out.
     pub fn pick_all(&self, origin: Vec3, dir: Vec3, tol: EdgeTolerance, skip: &dyn Fn(&CtxBody) -> bool) -> Vec<Hit> {
+        self.pick_all_inner(origin, dir, tol, self.ctx_pickable, skip)
+    }
+    /// Like `pick_all`, always including context bodies (for plane picking and inspect).
+    pub fn pick_all_any(&self, origin: Vec3, dir: Vec3, tol: EdgeTolerance, skip: &dyn Fn(&CtxBody) -> bool) -> Vec<Hit> {
+        self.pick_all_inner(origin, dir, tol, true, skip)
+    }
+    fn pick_all_inner(&self, origin: Vec3, dir: Vec3, tol: EdgeTolerance, include_ctx: bool, skip: &dyn Fn(&CtxBody) -> bool) -> Vec<Hit> {
         let mut hits = self.picker.pick_all(origin, dir, tol);
-        if self.ctx_pickable {
+        if include_ctx && !self.ctx.is_empty() {
             let mut tmp = Vec::new();
             for c in &self.ctx {
                 let Some(bp) = &c.picker else { continue };
@@ -377,16 +384,17 @@ pub fn ctx_key(path: &[OccurrenceId], body: BodyId) -> BodyId {
 
 type VertexColors = Arc<Vec<[f32; 3]>>;
 
-/// A component body's mesh with what its instances share: picker, topology, bounds.
-type MeshEntry = (Arc<Mesh>, Arc<BodyPicker>, Arc<(Vec<FaceInfo>, Vec<EdgeInfo>)>, BBox);
+/// A body's mesh with what every regen and assembly instance shares:
+/// picker BVH, OCCT topology, and mesh bounds.
+type MeshEntry = (Arc<Mesh>, Arc<BodyPicker>, Arc<Vec<FaceInfo>>, Arc<Vec<EdgeInfo>>, Option<BBox>);
 
-/// Worker-side caches for assemblies.
+/// Worker-side caches shared across regens, previews, and assemblies.
 #[derive(Default)]
 struct AsmCaches {
     asm: AssemblyCache,
-    /// Per mesh (by pointer): picker, topology and mesh bounds, shared by instances.
-    meshes: HashMap<usize, MeshEntry>,
-    used: std::collections::HashSet<usize>,
+    /// Per (mesh pointer, body id): picker, topology and mesh bounds.
+    /// Holding the `Arc<Mesh>` keeps the pointer unique until no body holds it.
+    meshes: HashMap<(usize, BodyId), MeshEntry>,
     /// Per-vertex colours by mesh (pointer; the mesh is held so the address stays
     /// unique): the same `Arc` every regeneration, so the viewport's image cache
     /// and the GPU upload see an unchanged body as unchanged.
@@ -394,6 +402,24 @@ struct AsmCaches {
 }
 
 impl AsmCaches {
+    fn mesh_entry(&mut self, body: &easycad_model::regen::Body, mesh: &Arc<Mesh>) -> &MeshEntry {
+        let k = (Arc::as_ptr(mesh) as usize, body.id);
+        self.meshes.entry(k).or_insert_with(|| {
+            let faces = Arc::new(body.shape().faces().unwrap_or_default());
+            let edges = Arc::new(body.shape().edges().unwrap_or_default());
+            let mut bb: Option<BBox> = None;
+            for p in &mesh.positions {
+                let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                bb = Some(match bb {
+                    None => BBox { min: p, max: p },
+                    Some(b) => BBox { min: b.min.min(p), max: b.max.max(p) },
+                });
+            }
+            let picker = Arc::new(BodyPicker::new(body.id, mesh));
+            (mesh.clone(), picker, faces, edges, bb)
+        })
+    }
+
     fn colors(&mut self, body: &easycad_model::regen::Body, mesh: &Arc<Mesh>, q: MeshQuality) -> Option<Arc<Vec<[f32; 3]>>> {
         body.appearance()?;
         let k = Arc::as_ptr(mesh) as usize;
@@ -446,8 +472,9 @@ fn process(
 ) -> Output {
     // no kernel mutex: the engine's concurrency contract allows parallel threads
     let t0 = Instant::now();
-    // colours of meshes nothing else holds any more
+    // colours and topology/BVH entries of meshes nothing else holds any more
     acache.colors.retain(|_, (m, _)| Arc::strong_count(m) > 1);
+    acache.meshes.retain(|_, e| Arc::strong_count(&e.0) > 1);
     let asm_mode = !r.data.occurrences.is_empty();
     let mut asm_out: Option<(AssemblyResult, Option<MateSolve>, ComponentId, OccPath)> = None;
     let result = if asm_mode {
@@ -540,30 +567,49 @@ fn process(
             prefix_bodies.insert(n, res.bodies);
         }
     }
+    let mut body_pickers: Vec<Arc<BodyPicker>> = Vec::with_capacity(result.bodies.len());
+    let mut bbox: Option<BBox> = None;
+    let mut grow = |p: DVec3| {
+        bbox = Some(match bbox {
+            None => BBox { min: p, max: p },
+            Some(bb) => BBox {
+                min: bb.min.min(p),
+                max: bb.max.max(p),
+            },
+        });
+    };
     let bodies: Vec<MeshedBody> = result
         .bodies
         .iter()
-        .map(|b| {
-            let faces = b.shape().faces().unwrap_or_default();
-            let edges = b.shape().edges().unwrap_or_default();
-            match b.mesh_quality(r.quality) {
-                Ok(m) => MeshedBody {
-                    colors: acache.colors(b, &m, r.quality),
+        .map(|b| match b.mesh_quality(r.quality) {
+            Ok(m) => {
+                let colors = acache.colors(b, &m, r.quality);
+                let (_, bp, faces, edges, bb) = acache.mesh_entry(b, &m);
+                let (bp, faces, edges, bb) = (bp.clone(), faces.clone(), edges.clone(), *bb);
+                if r.purpose != Purpose::Drawing {
+                    body_pickers.push(bp);
+                }
+                if let Some(bb) = bb {
+                    grow(bb.min);
+                    grow(bb.max);
+                }
+                MeshedBody {
+                    colors,
                     body: b.clone(),
                     mesh: Some(m),
                     error: None,
                     faces,
                     edges,
-                },
-                Err(e) => MeshedBody {
-                    body: b.clone(),
-                    mesh: None,
-                    error: Some(e),
-                    colors: None,
-                    faces,
-                    edges,
-                },
+                }
             }
+            Err(e) => MeshedBody {
+                body: b.clone(),
+                mesh: None,
+                error: Some(e),
+                colors: None,
+                faces: Arc::new(b.shape().faces().unwrap_or_default()),
+                edges: Arc::new(b.shape().edges().unwrap_or_default()),
+            },
         })
         .collect();
     let mut sections = Vec::new();
@@ -593,31 +639,10 @@ fn process(
         }
     }
     let picker = if r.purpose == Purpose::Drawing {
-        Arc::new(Picker::new(std::iter::empty()))
+        Arc::new(Picker::from_bodies(Vec::new()))
     } else {
-        Arc::new(Picker::new(
-            bodies
-                .iter()
-                .filter_map(|b| b.mesh.as_ref().map(|m| (b.body.id, &**m))),
-        ))
+        Arc::new(Picker::from_bodies(body_pickers))
     };
-    let mut bbox: Option<BBox> = None;
-    let mut grow = |p: DVec3| {
-        bbox = Some(match bbox {
-            None => BBox { min: p, max: p },
-            Some(bb) => BBox {
-                min: bb.min.min(p),
-                max: bb.max.max(p),
-            },
-        });
-    };
-    for b in &bodies {
-        if let Some(m) = &b.mesh {
-            for p in &m.positions {
-                grow(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
-            }
-        }
-    }
     let (mut ctx, mut asm, mut ctx_pickable) = (Vec::new(), None, false);
     if let Some((ar, solve, comp, active)) = asm_out {
         let frame = r.data.world_transform(&active).unwrap_or(Transform::IDENTITY);
@@ -625,10 +650,12 @@ fn process(
             ctx = context_bodies(&r, &ar, &active, &frame, acache);
         }
         for c in &ctx {
-            if let Some(bb) = acache
-                .meshes
-                .get(&c.mb.mesh.as_ref().map(|m| Arc::as_ptr(m) as usize).unwrap_or(0))
-                .map(|e| e.3)
+            if let Some(bb) = c
+                .mb
+                .mesh
+                .as_ref()
+                .and_then(|m| acache.meshes.get(&(Arc::as_ptr(m) as usize, c.mb.body.id)))
+                .and_then(|e| e.4)
             {
                 for i in 0..8 {
                     let p = DVec3::new(
@@ -743,7 +770,7 @@ pub fn cut_body_ex(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(Mesh
                 // all of it is in front of the plane: nothing left to show
                 None => {
                     return Some((
-                        MeshedBody { body: b.clone(), mesh: None, error: None, colors: None, faces: Vec::new(), edges: Vec::new() },
+                        MeshedBody { body: b.clone(), mesh: None, error: None, colors: None, faces: Arc::new(Vec::new()), edges: Arc::new(Vec::new()) },
                         None,
                         false,
                     ))
@@ -755,8 +782,8 @@ pub fn cut_body_ex(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(Mesh
             }
             Some((
                 MeshedBody {
-                    faces: kept.shape().faces().unwrap_or_default(),
-                    edges: kept.shape().edges().unwrap_or_default(),
+                    faces: Arc::new(kept.shape().faces().unwrap_or_default()),
+                    edges: Arc::new(kept.shape().edges().unwrap_or_default()),
                     mesh,
                     error: None,
                     colors: None,
@@ -773,7 +800,7 @@ pub fn cut_body_ex(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(Mesh
 
 fn clip_fallback(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(MeshedBody, Option<Arc<Mesh>>, bool)> {
     let whole = b.mesh_quality(q).ok()?;
-    let (faces, edges) = (b.shape().faces().unwrap_or_default(), b.shape().edges().unwrap_or_default());
+    let (faces, edges) = (Arc::new(b.shape().faces().unwrap_or_default()), Arc::new(b.shape().edges().unwrap_or_default()));
     let mesh = clip_mesh(&whole, o, n);
     Some((MeshedBody { body: b.clone(), mesh: mesh.map(Arc::new), error: None, colors: None, faces, edges }, None, true))
 }
@@ -880,7 +907,6 @@ fn context_bodies(
     cache: &mut AsmCaches,
 ) -> Vec<CtxBody> {
     let to_view = frame.inverse().affine();
-    cache.used.clear();
     let inst: Vec<_> = ar
         .instances
         .iter()
@@ -895,22 +921,8 @@ fn context_bodies(
         let Ok(m) = i.body.mesh_quality(r.quality) else {
             continue;
         };
-        let k = Arc::as_ptr(&m) as usize;
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.meshes.entry(k) {
-            let faces = i.body.shape().faces().unwrap_or_default();
-            let edges = i.body.shape().edges().unwrap_or_default();
-            let mut bb: Option<BBox> = None;
-            for p in &m.positions {
-                let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-                bb = Some(match bb {
-                    None => BBox { min: p, max: p },
-                    Some(b) => BBox { min: b.min.min(p), max: b.max.max(p) },
-                });
-            }
-            let bb = bb.unwrap_or(BBox { min: DVec3::ZERO, max: DVec3::ZERO });
-            slot.insert((m.clone(), Arc::new(BodyPicker::new(i.body.id, &m)), Arc::new((faces, edges)), bb));
-        }
-        cache.used.insert(k);
+        let k = (Arc::as_ptr(&m) as usize, i.body.id);
+        let _ = cache.mesh_entry(&i.body, &m);
         prepared.push((i, m, k));
     }
     if t > 0.0 && active.is_empty() {
@@ -918,7 +930,7 @@ fn context_bodies(
         let mut all: Option<BBox> = None;
         for (i, _, k) in &prepared {
             let Some(top) = i.path.first() else { continue };
-            let bb = cache.meshes[k].3;
+            let bb = cache.meshes[k].4.unwrap_or(BBox { min: DVec3::ZERO, max: DVec3::ZERO });
             let a = i.transform.affine();
             for c in 0..8 {
                 let p = a.transform_point3(DVec3::new(
@@ -947,7 +959,8 @@ fn context_bodies(
     let mut out = Vec::new();
     for (i, m, k) in prepared {
         let colors = cache.colors(&i.body, &m, r.quality);
-        let (_, picker, topo, _) = &cache.meshes[&k];
+        let (_, picker, faces, edges, _) = &cache.meshes[&k];
+        let (picker, faces, edges) = (picker.clone(), faces.clone(), edges.clone());
         let place = to_view * i.transform.affine();
         let stored = i.display.translation - i.transform.translation;
         let off = stored * t + i.path.first().and_then(|o| auto.get(o)).copied().unwrap_or(DVec3::ZERO);
@@ -961,16 +974,13 @@ fn context_bodies(
                 mesh: Some(m),
                 error: None,
                 colors,
-                faces: topo.0.clone(),
-                edges: topo.1.clone(),
+                faces,
+                edges,
             },
-            picker: Some(picker.clone()),
+            picker: Some(picker),
             xf,
             place,
         });
     }
-    let used = std::mem::take(&mut cache.used);
-    cache.meshes.retain(|k, _| used.contains(k));
-    cache.used = used;
     out
 }

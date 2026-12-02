@@ -139,6 +139,8 @@ pub struct EasyCadApp {
     /// sketch's id: the default target of an Extrude / Revolve on that sketch.
     /// Waiting for the click that names the plane of a new sketch.
     pub plane_pick: Option<crate::plane_pick::PlanePick>,
+    /// 3D Inspect / Measure tool state, when active.
+    pub inspect: Option<crate::ui_inspect::InspectUi>,
     /// Origin rows drawn in the viewport (XY XZ YZ X Y Z origin); hidden by default.
     pub origin_vis: [bool; 7],
     /// What a datum dialog's active slot would pick under the pointer.
@@ -276,6 +278,7 @@ impl EasyCadApp {
             hist_diff: None,
             delete_ask: None,
             plane_pick: None,
+            inspect: None,
             origin_vis: [false; 7],
             datum_hover: None,
             sketch_body: None,
@@ -871,6 +874,7 @@ impl EasyCadApp {
                     self.filter = f;
                 }
                 self.dialog = Some(d);
+                self.inspect = None;
                 self.preview = None;
                 self.browser_open = false;
                 self.request_model();
@@ -895,6 +899,7 @@ impl EasyCadApp {
                     self.filter = fl;
                 }
                 self.dialog = Some(d);
+                self.inspect = None;
                 self.preview = None;
                 self.browser_open = false;
                 self.request_model();
@@ -960,16 +965,34 @@ impl EasyCadApp {
         }
     }
 
+    /// Toggle the 3D Inspect / Measure tool. Seeds from the current selection
+    /// if 1-2 edges or faces are already selected.
+    pub fn toggle_inspect(&mut self) {
+        if self.inspect.is_some() {
+            self.inspect = None;
+            return;
+        }
+        self.dialog = None;
+        self.plane_pick = None;
+        self.inspect = Some(crate::ui_inspect::InspectUi::from_selection(&self.selection));
+    }
+
     pub fn open_sketch(&mut self, id: Option<easycad_model::feature::SketchId>) {
+        self.inspect = None;
         let s = match id {
             Some(id) => self
                 .view()
                 .sketch(id)
                 .cloned()
                 .map(|s| SketchSession::edit(id, s, self.view())),
-            // a new sketch first asks which plane or flat face it goes on
+            // a new sketch: if a planar face is already selected, sketch on it directly
+            // (and auto-project it); otherwise ask which plane or flat face it goes on
             None => {
                 self.dialog = None;
+                if let Some(target) = self.selected_planar_face() {
+                    self.start_sketch_on_target(&target);
+                    return;
+                }
                 self.plane_pick = Some(crate::plane_pick::PlanePick {
                     scene_was_empty: crate::ui_welcome::data_is_empty(&self.doc.data),
                     ..Default::default()
@@ -983,6 +1006,19 @@ impl EasyCadApp {
         }
     }
 
+    /// The first planar face in the current selection, if any.
+    fn selected_planar_face(&self) -> Option<crate::plane_pick::Target> {
+        let m = self.model.as_deref()?;
+        for k in &self.selection {
+            if let crate::pickstack::PickKind::Face(f) = k.kind {
+                if crate::plane_pick::face_plane(m, k.body, f).is_some() {
+                    return Some(crate::plane_pick::Target::Face(k.body, f));
+                }
+            }
+        }
+        None
+    }
+
     /// Open a new sketch on `plane` (on a face of `body`, if any).
     pub fn start_sketch_on(&mut self, plane: easycad_model::geom::Plane, body: Option<BodyId>) {
         self.plane_pick = None;
@@ -994,46 +1030,31 @@ impl EasyCadApp {
 
     pub fn start_sketch_on_target(&mut self, t: &crate::plane_pick::Target) {
         if let Some((pl, b)) = crate::plane_pick::resolve(self, t) {
+            let model = self.model.clone();
             self.start_sketch_on(pl, b);
-            // a sketch on a construction plane follows it when it moves
-            if let (crate::plane_pick::Target::Datum(f), Mode::Sketch(s)) = (t, &mut self.mode) {
-                s.sketch.plane_src = Some(*f);
+            if let Mode::Sketch(s) = &mut self.mode {
+                match t {
+                    // a sketch on a construction plane follows it when it moves
+                    crate::plane_pick::Target::Datum(f) => s.sketch.plane_src = Some(*f),
+                    // a sketch started on a flat face automatically projects that face's outline
+                    crate::plane_pick::Target::Face(body, face) => {
+                        if let Some(m) = &model {
+                            s.auto_project_face(m, *body, *face);
+                        }
+                    }
+                    crate::plane_pick::Target::Origin(_) => {}
+                }
             }
         }
     }
 
     /// Sketch on the selected planar face (else XY) without asking.
     pub fn open_sketch_on_selection(&mut self) {
-        self.sketch_body = self
-            .selection
-            .iter()
-            .find(|k| matches!(k.kind, crate::pickstack::PickKind::Face(_)))
-            .map(|k| (None, k.body));
-        let plane = self.sketch_plane_from_selection();
-        self.start_sketch_on(plane, self.sketch_body.map(|(_, b)| b));
-    }
-
-    /// A planar face in the selection becomes the sketch plane (else XY).
-    fn sketch_plane_from_selection(&self) -> easycad_model::geom::Plane {
-        use crate::pickstack::PickKind;
-        let m = self.model.as_deref();
-        for k in &self.selection {
-            if let (PickKind::Face(f), Some(m)) = (k.kind, m) {
-                if let Some(info) = m.meshed(k.body).and_then(|b| b.faces.get(f as usize)) {
-                    if info.kind == easycad_model::occt::SurfaceKind::Plane {
-                        let n = info.normal;
-                        let x = if n.z.abs() > 0.9 {
-                            glam::DVec3::X
-                        } else {
-                            glam::DVec3::Z.cross(n)
-                        };
-                        let origin = n * info.point.dot(n);
-                        return easycad_model::geom::Plane::new(origin, x, n);
-                    }
-                }
-            }
+        if let Some(target) = self.selected_planar_face() {
+            self.start_sketch_on_target(&target);
+            return;
         }
-        easycad_model::geom::Plane::XY
+        self.start_sketch_on(easycad_model::geom::Plane::XY, None);
     }
 
     pub fn finish_sketch(&mut self) {
@@ -1084,6 +1105,83 @@ impl EasyCadApp {
         !self.hidden.contains(&id)
     }
 
+    /// Hide/remove or restore a single sub-part of an `ImportStep` feature (undoable).
+    pub fn toggle_step_part(&mut self, fid: FeatureId, part_idx: u32, part_name: &str) {
+        let scope = self.scope();
+        let mut removed = false;
+        let label = format!("Toggle STEP part {part_name}");
+        let r = crate::scope::edit(&mut self.doc, scope, &label, |d| {
+            let f = d
+                .feature_mut(fid)
+                .ok_or_else(|| DocError::Other("STEP feature not found".into()))?;
+            let easycad_model::feature::FeatureKind::ImportStep { excluded_parts, .. } = &mut f.kind else {
+                return Err(DocError::Other("feature is not a STEP import".into()));
+            };
+            if let Some(pos) = excluded_parts.iter().position(|&p| p == part_idx) {
+                excluded_parts.remove(pos);
+                removed = false;
+            } else {
+                excluded_parts.push(part_idx);
+                excluded_parts.sort_unstable();
+                excluded_parts.dedup();
+                removed = true;
+            }
+            Ok::<_, DocError>(())
+        });
+        match r {
+            Ok(()) => {
+                self.selection.retain(|k| k.body.feature != fid);
+                self.request_model();
+                let verb = if removed { "Removed" } else { "Restored" };
+                self.toast(format!("{verb} {part_name}"));
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
+    /// Restore all hidden/removed sub-parts of an `ImportStep` feature (undoable).
+    pub fn show_all_step_parts(&mut self, fid: FeatureId) {
+        let scope = self.scope();
+        let r = crate::scope::edit(&mut self.doc, scope, "Show all STEP parts", |d| {
+            let f = d
+                .feature_mut(fid)
+                .ok_or_else(|| DocError::Other("STEP feature not found".into()))?;
+            if let easycad_model::feature::FeatureKind::ImportStep { excluded_parts, .. } = &mut f.kind {
+                excluded_parts.clear();
+            }
+            Ok::<_, DocError>(())
+        });
+        match r {
+            Ok(()) => {
+                self.request_model();
+                self.toast("Restored all STEP sub-parts");
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
+    /// Convert a locked reference `ImportStep` into separate editable solid bodies (undoable).
+    pub fn explode_step_to_bodies(&mut self, fid: FeatureId) {
+        let scope = self.scope();
+        let r = crate::scope::edit(&mut self.doc, scope, "Explode STEP to bodies", |d| {
+            let f = d
+                .feature_mut(fid)
+                .ok_or_else(|| DocError::Other("STEP feature not found".into()))?;
+            if let easycad_model::feature::FeatureKind::ImportStep { reference, .. } = &mut f.kind {
+                *reference = false;
+            }
+            Ok::<_, DocError>(())
+        });
+        match r {
+            Ok(()) => {
+                self.selection.retain(|k| k.body.feature != fid);
+                self.request_model();
+                self.toast("Exploded STEP into editable bodies");
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
     // ------------------------------------------------------------ files
 
     /// Ask for a name and a process profile (defaults to the last one used).
@@ -1113,6 +1211,8 @@ impl EasyCadApp {
         self.selection.clear();
         self.hidden.clear();
         self.dialog = None;
+        self.plane_pick = None;
+        self.inspect = None;
         self.mode = Mode::Model;
         self.model = None;
         self.preview = None;
@@ -1152,13 +1252,67 @@ impl EasyCadApp {
         }
     }
 
+    /// Open: a CAD file (STEP, IGES, BREP, STL / OBJ / glTF, Fusion .f3d / .fxd)
+    /// starts a new document with its solid at the origin; a `.ecad` document
+    /// is opened (pick the `doc.json` inside it, or use "Open .ecad folder…").
     pub fn open_dialog_file(&mut self) {
+        let cad = easycad_model::open::extensions();
+        let mut all = cad.clone();
+        all.push("json");
+        let req = crate::files::Request::open_any(
+            "Open a CAD file or an easyCAD document",
+            &[
+                ("CAD files and easyCAD documents", all),
+                ("CAD files (STEP, IGES, STL, OBJ, glTF, Fusion)", cad),
+                ("easyCAD document (doc.json in a .ecad folder)", vec!["json"]),
+            ],
+        );
+        self.ask_path(req, |app, p| match app.open_any(&p) {
+            Ok(Some(msg)) => app.toast(msg),
+            Ok(None) => {}
+            Err(e) => app.warn(format!("Open failed: {e}")),
+        });
+    }
+
+    /// The old Open: pick a `.ecad` document folder.
+    pub fn open_folder_dialog(&mut self) {
         let req = crate::files::Request::folder("Open a .ecad document folder");
         self.ask_path(req, |app, dir| {
             if let Err(e) = app.open_path(&dir) {
                 app.warn(format!("Open failed: {e}"));
             }
         });
+    }
+
+    /// Open whatever `p` is: a `.ecad` folder (or a file inside one), else a CAD
+    /// file as a new document. `Some(message)` to show when a CAD file came in.
+    pub fn open_any(&mut self, p: &std::path::Path) -> Result<Option<String>, String> {
+        let ecad = |d: &std::path::Path| d.extension().is_some_and(|e| e == "ecad" || e == "cwk") || d.join("doc.json").is_file();
+        if p.is_dir() {
+            return self.open_path(p).map(|_| None);
+        }
+        if let Some(dir) = p.parent().filter(|d| ecad(d)) {
+            return self.open_path(dir).map(|_| None);
+        }
+        if easycad_model::open::is_cad_file(p) {
+            return self.open_cad_file(p).map(Some);
+        }
+        Err(format!("{} is not a CAD file or an easyCAD document", p.display()))
+    }
+
+    /// Start a new, unsaved document from a CAD file: its geometry as editable
+    /// bodies, centred on X / Y and resting on Z = 0 (on the ground at the origin).
+    pub fn open_cad_file(&mut self, p: &std::path::Path) -> Result<String, String> {
+        let s = crate::settings::Settings::load();
+        let profile = s
+            .default_profile
+            .or(s.last_profile)
+            .unwrap_or_else(|| Document::new("x").data.active_profile);
+        let (doc, msg) = easycad_model::open::document_from_file(p, &profile).map_err(|e| e.to_string())?;
+        self.load(doc, None);
+        // new work that is not saved anywhere yet
+        self.saved_revision = self.doc.data.revision.wrapping_sub(1);
+        Ok(msg)
     }
 
     pub fn save(&mut self, save_as: bool) {
@@ -1451,6 +1605,16 @@ impl EasyCadApp {
             self.plane_pick = None;
             return;
         }
+        if let Some(ins) = &mut self.inspect {
+            if pressed(Key::Escape) {
+                if !ins.sel.is_empty() {
+                    ins.clear();
+                } else {
+                    self.inspect = None;
+                }
+                return;
+            }
+        }
         if self.asm.mate.is_some() {
             if pressed(Key::Escape) {
                 self.cancel_mate();
@@ -1560,6 +1724,9 @@ impl EasyCadApp {
                 }
             }
         }
+        if pressed_m(Modifiers::SHIFT, Key::I) {
+            self.toggle_inspect();
+        }
         if crate::ui_assembly::is_assembly(&self.doc.data) {
             if pressed(Key::A) {
                 self.open_mate(None);
@@ -1576,6 +1743,8 @@ impl EasyCadApp {
             if pressed(Key::I) {
                 self.check_interference();
             }
+        } else if pressed(Key::I) {
+            self.toggle_inspect();
         }
         if pressed(Key::Num1) {
             self.display = DisplayMode::Shaded;

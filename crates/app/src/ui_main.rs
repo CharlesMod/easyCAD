@@ -339,6 +339,9 @@ fn file_menu(app: &mut EasyCadApp, ui: &mut Ui) {
         if item(ui, "Open…", "Ctrl+O").clicked() {
             app.open_dialog_file();
         }
+        if item(ui, "Open .ecad folder…", "").clicked() {
+            app.open_folder_dialog();
+        }
         if item(ui, "Save", "Ctrl+S").clicked() {
             app.save(false);
         }
@@ -389,7 +392,7 @@ fn toolbar(app: &mut EasyCadApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 type Item = (Icon, &'static str, &'static str, Cmd);
-                let groups: [(&str, Vec<Item>); 7] = [
+                let groups: [(&str, Vec<Item>); 8] = [
                     (
                         "CREATE",
                         vec![
@@ -495,6 +498,15 @@ fn toolbar(app: &mut EasyCadApp, ui: &mut Ui) {
                                 Cmd::Menu(crate::datum_ui::Group::Point),
                             ),
                         ],
+                    ),
+                    (
+                        "INSPECT",
+                        vec![(
+                            Icon::Measure,
+                            "Inspect",
+                            "Measure 3D lines, surfaces, distances and angles (Shift+I)",
+                            Cmd::Inspect,
+                        )],
                     ),
                     (
                         "ENCLOSURE",
@@ -647,7 +659,8 @@ fn tool_rows(app: &mut EasyCadApp, ui: &mut Ui, groups: &[(&'static str, Vec<Too
             child.spacing_mut().item_spacing = vec2(2.0, 0.0);
             child.add_space(8.0);
             for &(ic, label, tip, cmd) in items {
-                let r = widgets::tool_button(&mut child, ic, label, tip, false);
+                let active = matches!(cmd, Cmd::Inspect) && app.inspect.is_some();
+                let r = widgets::tool_button(&mut child, ic, label, tip, active);
                 match cmd {
                     Cmd::Menu(g) => construct_menu(app, &r, g),
                     _ if r.clicked() => hit = Some(cmd),
@@ -703,6 +716,9 @@ fn tool_rows(app: &mut EasyCadApp, ui: &mut Ui, groups: &[(&'static str, Vec<Too
             }
         }
         let r = widgets::tool_icon(ui, ic, label, &format!("{label} · {tip}"), ICON_W);
+        if matches!(cmd, Cmd::Inspect) && app.inspect.is_some() {
+            ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        }
         match cmd {
             Cmd::Menu(g) => construct_menu(app, &r, g),
             _ if r.clicked() => hit = Some(cmd),
@@ -747,6 +763,7 @@ fn tool_rows(app: &mut EasyCadApp, ui: &mut Ui, groups: &[(&'static str, Vec<Too
 #[derive(Clone, Copy)]
 enum Cmd {
     Sketch,
+    Inspect,
     Dialog(DialogKind),
     Menu(crate::datum_ui::Group),
     Parts,
@@ -786,6 +803,7 @@ fn construct_menu(app: &mut EasyCadApp, r: &egui::Response, g: crate::datum_ui::
 fn run(app: &mut EasyCadApp, c: Cmd) {
     match c {
         Cmd::Sketch => app.open_sketch(None),
+        Cmd::Inspect => app.toggle_inspect(),
         Cmd::Dialog(k) => app.open_dialog(k),
         Cmd::Menu(_) => {}
         Cmd::Parts => app.mode = Mode::Parts(Box::new(crate::ui_parts::PartsUi::new(&app.doc))),
@@ -832,16 +850,47 @@ pub fn browser(app: &mut EasyCadApp, ui: &mut Ui) {
         }
     });
     ui.add_space(4.0);
-    let p = ui.painter().clone();
     let assembly = crate::ui_assembly::is_assembly(&app.doc.data);
+    let avail_h = ui.available_height();
+    let top_max = if assembly {
+        (avail_h * 0.45).max(120.0)
+    } else {
+        (avail_h - 84.0).max(120.0)
+    };
+    egui::ScrollArea::vertical()
+        .id_salt("browser_doc")
+        .max_height(top_max)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            browser_doc_contents(app, ui, assembly);
+        });
     if assembly {
-        egui::ScrollArea::vertical()
-            .max_height(ui.available_height() * 0.55)
-            .auto_shrink([false, true])
-            .show(ui, |ui| crate::ui_assembly::tree(app, ui));
-        let sep = ui.cursor().top();
-        p.hline(ui.max_rect().x_range(), sep, Stroke::new(1.0, theme::BORDER_SOFT));
         ui.add_space(4.0);
+        let sep = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), sep, Stroke::new(1.0, theme::BORDER_SOFT));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            theme::section_label(ui, "Parts");
+        });
+        ui.add_space(2.0);
+        egui::ScrollArea::vertical()
+            .id_salt("browser_parts")
+            .auto_shrink([false, false])
+            .show(ui, |ui| crate::ui_assembly::tree(app, ui));
+    } else {
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(12.0);
+            Frame::new().outer_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+                widgets::note(ui, "Imported PCBs land here as locked reference bodies. They're used for clearance checks and standoffs, never boolean'd.");
+            });
+        });
+    }
+}
+
+fn browser_doc_contents(app: &mut EasyCadApp, ui: &mut Ui, assembly: bool) {
+    let p = ui.painter().clone();
+    if assembly {
         let c = crate::ui_assembly::active_component(app);
         let (r, _) = row(ui, 14.0, 26.0, false);
         p.text(
@@ -855,27 +904,26 @@ pub fn browser(app: &mut EasyCadApp, ui: &mut Ui) {
             theme::prop(12.0),
             theme::TEXT_LABEL,
         );
-    }
-    let (r, _) = if assembly { (egui::Rect::NOTHING, ui.allocate_response(vec2(0.0, 0.0), Sense::hover())) } else { row(ui, 14.0, 30.0, false) };
-    if !assembly {
-    p.text(
-        r.left_center(),
-        egui::Align2::LEFT_CENTER,
-        &app.doc.data.name,
-        theme::prop(13.0),
-        theme::TEXT,
-    );
-    let w = p
-        .layout_no_wrap(app.doc.data.name.clone(), theme::prop(13.0), theme::TEXT)
-        .size()
-        .x;
-    p.text(
-        r.left_center() + vec2(w + 8.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        format!("v{}", app.doc.data.revision),
-        theme::prop(12.0),
-        theme::TEXT_LABEL,
-    );
+    } else {
+        let (r, _) = row(ui, 14.0, 30.0, false);
+        p.text(
+            r.left_center(),
+            egui::Align2::LEFT_CENTER,
+            &app.doc.data.name,
+            theme::prop(13.0),
+            theme::TEXT,
+        );
+        let w = p
+            .layout_no_wrap(app.doc.data.name.clone(), theme::prop(13.0), theme::TEXT)
+            .size()
+            .x;
+        p.text(
+            r.left_center() + vec2(w + 8.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            format!("v{}", app.doc.data.revision),
+            theme::prop(12.0),
+            theme::TEXT_LABEL,
+        );
     }
     let (r, _) = row(ui, 26.0, 28.0, false);
     p.text(
@@ -1084,7 +1132,14 @@ pub fn browser(app: &mut EasyCadApp, ui: &mut Ui) {
         .bodies
         .iter()
         .filter(|b| b.body.reference)
-        .map(|b| (b.body.id, b.body.name.clone(), b.body.part.is_some()))
+        .map(|b| {
+            let sub_parts: Vec<(String, Option<[f32; 3]>)> = b
+                .body
+                .appearance()
+                .map(|a| a.parts.iter().map(|sp| (sp.name.clone(), sp.color)).collect())
+                .unwrap_or_default();
+            (b.body.id, b.body.name.clone(), b.body.part.is_some(), sub_parts)
+        })
         .collect();
     if !refs.is_empty() {
         let (r, _) = row(ui, 26.0, 28.0, false);
@@ -1095,13 +1150,44 @@ pub fn browser(app: &mut EasyCadApp, ui: &mut Ui) {
             theme::prop(13.0),
             theme::TEXT_DIM,
         );
-        for (id, name, part) in refs {
+        for (id, name, part, sub_parts) in refs {
             let key = PickKey {
                 body: id,
                 kind: PickKind::Body,
             };
             let sel = app.selection.contains(&key);
+            let step_excluded: Option<Vec<u32>> = app
+                .view()
+                .features
+                .iter()
+                .find(|f| f.id == id.feature)
+                .and_then(|f| match &f.kind {
+                    FeatureKind::ImportStep { excluded_parts, .. } => Some(excluded_parts.clone()),
+                    _ => None,
+                });
+            let expandable = !part && step_excluded.is_some() && sub_parts.len() > 1;
+            let exp_id = ui.scope_id().with(("step_expand", id));
+            let mut expanded = expandable && ui.data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(false);
+
             let (r, resp) = row(ui, 40.0, 32.0, sel);
+            let mut toggle_expand = false;
+            if expandable {
+                let chev = egui::Rect::from_center_size(
+                    egui::pos2(r.left() - 8.0, r.center().y),
+                    vec2(18.0, 24.0),
+                );
+                let cr = ui.interact(chev, exp_id.with("chev"), Sense::click());
+                p.text(
+                    chev.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if expanded { "▾" } else { "▸" },
+                    theme::prop(12.0),
+                    if cr.hovered() { theme::TEXT_STRONG } else { theme::TEXT_DIM },
+                );
+                if cr.clicked() {
+                    toggle_expand = true;
+                }
+            }
             p.rect_filled(
                 egui::Rect::from_center_size(r.left_center() + vec2(5.0, 0.0), vec2(10.0, 10.0)),
                 2.0,
@@ -1124,14 +1210,30 @@ pub fn browser(app: &mut EasyCadApp, ui: &mut Ui) {
                 theme::prop(13.0),
                 if vis { theme::TEXT } else { theme::TEXT_MUTED },
             );
+            let badge = if let Some(ex) = &step_excluded {
+                if sub_parts.len() > 1 {
+                    if ex.is_empty() {
+                        format!("{} parts", sub_parts.len())
+                    } else {
+                        format!("{}/{}", sub_parts.len().saturating_sub(ex.len()), sub_parts.len())
+                    }
+                } else {
+                    "locked".into()
+                }
+            } else {
+                "locked".into()
+            };
             p.text(
                 r.right_center() - vec2(14.0, 0.0),
                 egui::Align2::RIGHT_CENTER,
-                "locked",
+                badge,
                 theme::prop(11.0),
                 theme::TEXT_LABEL,
             );
-            if resp.clicked() {
+            if toggle_expand || (expandable && resp.double_clicked()) {
+                expanded = !expanded;
+                ui.data_mut(|d| d.insert_temp(exp_id, expanded));
+            } else if resp.clicked() {
                 app.selection = vec![key];
             }
             resp.context_menu(|ui| {
@@ -1141,16 +1243,107 @@ pub fn browser(app: &mut EasyCadApp, ui: &mut Ui) {
                     } else {
                         app.hidden.remove(&id);
                     }
+                    ui.close();
+                }
+                if expandable {
+                    if ui.button(if expanded { "Collapse sub-parts" } else { "Expand sub-parts" }).clicked() {
+                        expanded = !expanded;
+                        ui.data_mut(|d| d.insert_temp(exp_id, expanded));
+                        ui.close();
+                    }
+                    if step_excluded.as_ref().is_some_and(|e| !e.is_empty())
+                        && ui.button("Restore all hidden parts").clicked()
+                    {
+                        app.show_all_step_parts(id.feature);
+                        ui.close();
+                    }
+                }
+                if step_excluded.is_some() && ui.button("Explode to editable bodies").clicked() {
+                    app.explode_step_to_bodies(id.feature);
+                    ui.close();
                 }
             });
+
+            if expanded {
+                let excluded = step_excluded.as_deref().unwrap_or(&[]);
+                for (k, (pname, pcol)) in sub_parts.iter().enumerate() {
+                    let pidx = k as u32;
+                    let is_excluded = excluded.contains(&pidx);
+                    let (sr, sresp) = row(ui, 56.0, 26.0, false);
+                    let sw_col = match pcol {
+                        Some([r, g, b]) => Color32::from_rgb(
+                            (r.clamp(0.0, 1.0) * 255.0) as u8,
+                            (g.clamp(0.0, 1.0) * 255.0) as u8,
+                            (b.clamp(0.0, 1.0) * 255.0) as u8,
+                        ),
+                        None => theme::GREEN_REF,
+                    };
+                    p.rect_filled(
+                        egui::Rect::from_center_size(sr.left_center() + vec2(4.0, 0.0), vec2(8.0, 8.0)),
+                        2.0,
+                        if is_excluded { sw_col.gamma_multiply(0.35) } else { sw_col },
+                    );
+                    let short = pname.split('~').next().filter(|s| !s.is_empty()).unwrap_or(pname);
+                    let display = if short.len() < pname.len() {
+                        let tail = pname.split('~').nth(1).unwrap_or("");
+                        if tail.is_empty() {
+                            short.to_string()
+                        } else {
+                            let s = format!("{short} · {tail}");
+                            if s.chars().count() > 28 {
+                                format!("{}…", s.chars().take(27).collect::<String>())
+                            } else {
+                                s
+                            }
+                        }
+                    } else if pname.chars().count() > 28 {
+                        format!("{}…", pname.chars().take(27).collect::<String>())
+                    } else {
+                        pname.clone()
+                    };
+                    p.text(
+                        sr.left_center() + vec2(15.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &display,
+                        theme::prop(12.0),
+                        if is_excluded { theme::TEXT_MUTED } else { theme::TEXT },
+                    );
+                    let eye = egui::Rect::from_center_size(
+                        egui::pos2(sr.right() - 22.0, sr.center().y),
+                        vec2(24.0, 24.0),
+                    );
+                    let er = ui.interact(eye, exp_id.with(("part_eye", k)), Sense::click());
+                    if er.hovered() {
+                        p.rect_filled(eye, 5.0, theme::HOVER);
+                    }
+                    widgets::paint_icon(
+                        &p,
+                        eye.shrink(5.0),
+                        if is_excluded { Icon::EyeOff } else { Icon::Eye },
+                        if er.hovered() { theme::TEXT_STRONG } else { theme::TEXT_DIM },
+                    );
+                    if er
+                        .on_hover_text(if is_excluded {
+                            format!("Restore {pname}")
+                        } else {
+                            format!("Hide / remove {pname}")
+                        })
+                        .clicked()
+                    {
+                        app.toggle_step_part(id.feature, pidx, short);
+                    }
+                    sresp.clone().on_hover_text(pname);
+                    sresp.context_menu(|ui| {
+                        let txt = if is_excluded { "Restore part" } else { "Hide / remove part" };
+                        if ui.button(txt).clicked() {
+                            app.toggle_step_part(id.feature, pidx, short);
+                            ui.close();
+                        }
+                    });
+                }
+            }
         }
     }
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        ui.add_space(12.0);
-        Frame::new().outer_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
-            widgets::note(ui, "Imported PCBs land here as locked reference bodies. They're used for clearance checks and standoffs, never boolean'd.");
-        });
-    });
 }
 
 // ---------------------------------------------------------------- parameters
@@ -1429,6 +1622,9 @@ pub fn history_hint(app: &EasyCadApp) -> Option<String> {
 pub fn status_text(app: &EasyCadApp) -> String {
     if app.plane_pick.is_some() {
         return crate::plane_pick::HINT.to_string();
+    }
+    if app.inspect.is_some() {
+        return crate::ui_inspect::HINT.to_string();
     }
     if app.rollback() == Some(0) {
         return "Rolled back to the start · every feature suppressed".into();

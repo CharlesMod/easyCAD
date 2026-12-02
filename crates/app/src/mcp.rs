@@ -2693,11 +2693,13 @@ fn open_or_new(app: &mut EasyCadApp, tool: &str, args: Value) -> Result<Step, St
         ));
     }
     if tool == "open_document" {
-        let p = std::path::PathBuf::from(str_arg(&args, "path").ok_or("`path` (a .ecad folder) is required")?);
-        if !p.join("doc.json").is_file() {
+        let p = std::path::PathBuf::from(
+            str_arg(&args, "path").ok_or("`path` (a .ecad folder or a CAD file) is required")?,
+        );
+        if p.is_dir() && !p.join("doc.json").is_file() {
             return Err(format!("{} is not a .ecad document folder (no doc.json inside)", p.display()));
         }
-        app.open_path(&p)?;
+        app.open_any(&p)?;
         claude_toast(app, format!("{LABEL}opened {}", p.display()));
     } else {
         let name = str_arg(&args, "name").unwrap_or("Untitled").trim().to_string();

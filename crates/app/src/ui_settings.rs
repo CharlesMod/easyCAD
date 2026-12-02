@@ -307,6 +307,7 @@ pub fn shortcuts(app: &EasyCadApp) -> Vec<(&'static str, Vec<(String, &'static s
                 s("M", "mirror"),
                 s("P", "parts library"),
                 s("D", "drawing"),
+                s("Shift+I", "inspect / measure"),
                 s("G", "move (gizmo) the selected component"),
                 s("Enter / Esc", "dialog OK / cancel"),
             ],

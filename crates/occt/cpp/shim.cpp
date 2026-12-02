@@ -84,6 +84,8 @@
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <IGESControl_Reader.hxx>
+#include <IGESControl_Writer.hxx>
 #include <TDF_ChildIterator.hxx>
 #include <TDF_Label.hxx>
 #include <TDF_LabelSequence.hxx>
@@ -2786,6 +2788,44 @@ std::unique_ptr<Shape> read_step_file(rust::Str path) {
     std::string p(path);
     return finishStepRead(rd, rd.ReadFile(p.c_str()));
   });
+}
+
+std::unique_ptr<Shape> read_iges_file(rust::Str path) {
+  return withStepLock([&] {
+    IGESControl_Reader rd;
+    std::string p(path);
+    if (rd.ReadFile(p.c_str()) != IFSelect_RetDone) fail("IGES read failed (not a valid IGES file?)");
+    rd.TransferRoots();
+    if (rd.NbShapes() == 0) fail("IGES file contains no shapes");
+    TopoDS_Shape sh = rd.OneShape();
+    if (sh.IsNull()) fail("IGES file produced an empty shape");
+    return wrap(sh);
+  });
+}
+
+std::unique_ptr<Shape> read_brep_file(rust::Str path) {
+  TopoDS_Shape sh;
+  BRep_Builder b;
+  std::string p(path);
+  if (!BRepTools::Read(sh, p.c_str(), b) || sh.IsNull()) fail("BREP read failed (not a valid OpenCascade .brep file?)");
+  return wrap(sh);
+}
+
+void write_iges_file(const Shape &s, rust::Str path) {
+  requireShape(s, "write_iges");
+  withStepLock([&] {
+    IGESControl_Writer w("MM", 1);
+    if (!w.AddShape(s.s)) fail("IGES transfer failed");
+    w.ComputeModel();
+    std::string p(path);
+    if (!w.Write(p.c_str())) fail("cannot write IGES file " + p);
+  });
+}
+
+void write_brep_file(const Shape &s, rust::Str path) {
+  requireShape(s, "write_brep");
+  std::string p(path);
+  if (!BRepTools::Write(s.s, p.c_str())) fail("cannot write BREP file " + p);
 }
 
 std::unique_ptr<Shape> read_step_str(rust::Str data) {

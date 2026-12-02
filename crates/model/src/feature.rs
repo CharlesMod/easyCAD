@@ -345,6 +345,9 @@ pub enum FeatureKind {
         reference: bool,
         #[serde(default)]
         translate: DVec3,
+        /// 0-based solid / sub-part indices hidden or removed from the imported STEP.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        excluded_parts: Vec<u32>,
     },
     /// Bring an imported triangle mesh (STL / OBJ / GLB / glTF) in as a mesh body:
     /// a closed triangle mesh that can be moved, split and combined with solid

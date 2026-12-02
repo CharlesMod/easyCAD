@@ -459,7 +459,7 @@ fn front_edge(app: &EasyCadApp, name: &str, top: bool) -> easycad_app::pickstack
     let m = app.model.as_ref().unwrap();
     let mut best: Option<(f64, PickKey)> = None;
     for c in m.ctx.iter().filter(|c| c.path == path && !c.mb.body.reference) {
-        for e in &c.mb.edges {
+        for e in c.mb.edges.iter() {
             if e.kind != easycad_model::occt::CurveKind::Line || e.tangent.x.abs() < 0.99 || e.length < 20.0 {
                 continue;
             }
@@ -1442,7 +1442,7 @@ mod hist {
         let mut h = harness(doc);
         assert!(h.state().hist_diff.is_none());
         // an edit made through the app, so there is something to undo
-        let x = h.state_mut().doc.add_feature("Extra", easycad_model::feature::FeatureKind::ImportStep { import: easycad_model::feature::ImportId(1), reference: false, translate: glam::DVec3::ZERO });
+        let x = h.state_mut().doc.add_feature("Extra", easycad_model::feature::FeatureKind::ImportStep { import: easycad_model::feature::ImportId(1), reference: false, translate: glam::DVec3::ZERO, excluded_parts: Vec::new() });
         h.run_steps(2);
         h.state_mut().hist_peek = Some(easycad_app::history_ui::HistPeek::Undo);
         h.step();
@@ -2511,4 +2511,138 @@ fn geometry_arriving_ends_the_empty_scene_plane_pick() {
     h.key_press(egui::Key::S);
     h.run_steps(3);
     assert!(h.state().plane_pick.is_some());
+}
+
+#[test]
+fn sketch_on_flat_face_auto_projects_and_can_be_removed() {
+    use easycad_app::app::Mode;
+    use easycad_model::feature::{BoolOp, FeatureKind, ProfileSel};
+    use easycad_model::sketch::Sketch;
+    let _g = serial();
+    let mut doc = easycad_model::document::Document::new("box");
+    let mut s = Sketch::new("S", easycad_model::geom::Plane::XY);
+    s.rect(glam::DVec2::new(-30.0, -20.0), glam::DVec2::new(30.0, 20.0));
+    let sid = doc.add_sketch(s);
+    doc.add_feature(
+        "Block",
+        FeatureKind::Extrude {
+            sketch: sid,
+            profiles: ProfileSel::All,
+            distance: 20.0.into(),
+            symmetric: false,
+            reverse: false,
+            draft_deg: 0.0.into(),
+            op: BoolOp::NewBody,
+            target: None,
+        },
+    );
+    let mut h = harness(doc);
+    top_view(&mut h);
+    h.key_press(egui::Key::S);
+    h.run_steps(3);
+    let p = screen_of(&h, glam::Vec3::new(5.0, 3.0, 20.0));
+    hover_click(&mut h, p);
+    match &h.state().mode {
+        Mode::Sketch(s) => {
+            assert!((s.sketch.plane.origin.z - 20.0).abs() < 1e-6);
+            let proj = s.sketch.entities.iter().filter(|e| e.projected).count();
+            assert_eq!(proj, 4, "top face's 4 edges should be auto-projected");
+            assert_eq!(s.sketch.proj_srcs.len(), 4, "active face projections keep their links");
+        }
+        _ => panic!("expected sketch mode"),
+    }
+    // Remove one projected edge individually, then clear the rest
+    if let Mode::Sketch(s) = &mut h.state_mut().mode {
+        let rm = std::collections::HashSet::from([easycad_model::sketch::EntityId(0)]);
+        s.remove_entities(&rm);
+        assert_eq!(s.sketch.entities.iter().filter(|e| e.projected).count(), 3);
+        assert_eq!(s.sketch.proj_srcs.len(), 3, "removing a projected entity drops its proj_src link");
+        let cleared = s.clear_projected();
+        assert_eq!(cleared, 3);
+        assert_eq!(s.sketch.entities.len(), 0);
+        assert!(s.sketch.proj_srcs.is_empty());
+    }
+}
+
+#[test]
+fn inspect_tool_measures_3d_edges_and_surfaces() {
+    use easycad_model::feature::{BoolOp, FeatureKind, ProfileSel};
+    use easycad_model::sketch::Sketch;
+    let _g = serial();
+    easycad_app::units::set_inch(false);
+    let mut doc = easycad_model::document::Document::new("box");
+    let mut s = Sketch::new("S", easycad_model::geom::Plane::XY);
+    s.rect(glam::DVec2::new(0.0, 0.0), glam::DVec2::new(40.0, 25.0));
+    let sid = doc.add_sketch(s);
+    doc.add_feature(
+        "Block",
+        FeatureKind::Extrude {
+            sketch: sid,
+            profiles: ProfileSel::All,
+            distance: 15.0.into(),
+            symmetric: false,
+            reverse: false,
+            draft_deg: 0.0.into(),
+            op: BoolOp::NewBody,
+            target: None,
+        },
+    );
+    let mut h = harness(doc);
+    // Open Inspect via I (single-part doc)
+    h.key_press(egui::Key::I);
+    h.run_steps(3);
+    assert!(h.state().inspect.is_some(), "Inspect tool opened");
+    assert_eq!(
+        easycad_app::ui_main::status_text(h.state()),
+        easycad_app::ui_inspect::HINT
+    );
+
+    // Pick top & bottom faces and verify 15.00 mm perpendicular distance
+    let m = h.state().model.clone().unwrap();
+    let b = &m.bodies[0];
+    let top = b.faces.iter().find(|f| f.normal.z > 0.99).unwrap().index;
+    let bot = b.faces.iter().find(|f| f.normal.z < -0.99).unwrap().index;
+    {
+        let ins = h.state_mut().inspect.as_mut().unwrap();
+        ins.sel = vec![
+            easycad_app::ui_inspect::InspectTarget::Face(b.body.id, top),
+            easycad_app::ui_inspect::InspectTarget::Face(b.body.id, bot),
+        ];
+    }
+    h.run_steps(3);
+    let meas = h.state_mut().inspect.as_mut().unwrap().measurement(&m).unwrap().clone();
+    assert_eq!(meas.primary_label, "15.00 mm");
+
+    // First Esc clears selection; second Esc closes Inspect
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().inspect.as_ref().unwrap().sel.is_empty());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().inspect.is_none());
+}
+
+#[test]
+fn parts_browser_sits_in_lower_half_of_browser_panel() {
+    let _g = serial();
+    let mut doc = easycad_model::document::Document::new("asm");
+    doc.add_component("PartA");
+    let mut h = harness(doc);
+    h.run_steps(4);
+    let root_rect = h
+        .state()
+        .asm
+        .row_rects
+        .iter()
+        .find(|(p, _)| p.is_empty())
+        .map(|(_, r)| *r)
+        .expect("assembly tree root row rendered");
+    // The assembly/parts tree sits below the Origin / Bodies / Sketches upper section
+    let vp_top = h.state().viewport_rect.top();
+    assert!(
+        root_rect.top() > vp_top + 120.0,
+        "parts tree should render below the upper document browser section (got top={}, vp_top={})",
+        root_rect.top(),
+        vp_top
+    );
 }

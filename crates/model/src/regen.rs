@@ -234,6 +234,16 @@ impl Body {
             // one display mesh for every quality: the triangles are the body
             return self.geom.meshes[0].get_or_init(|| Ok(Arc::new(m.display_mesh()))).clone();
         }
+        // When a drag preview asks for Preview quality on a body that is already
+        // tessellated at Display or Fine quality (e.g. an unchanged PCB STEP),
+        // reuse the existing mesh instead of re-tessellating the shape.
+        if q == MeshQuality::Preview {
+            for fallback in [MeshQuality::Display, MeshQuality::Final] {
+                if let Some(Ok(m)) = self.geom.meshes[fallback.slot()].get() {
+                    return Ok(m.clone());
+                }
+            }
+        }
         let (l, a) = q.deflection();
         self.geom.meshes[q.slot()].get_or_init(|| self.geom.shape.tessellate(l, a).map(Arc::new).map_err(|e| e.0)).clone()
     }
@@ -1513,7 +1523,7 @@ impl Ctx<'_> {
                 st.bodies[i].geom = BodyGeom::new(lo);
                 st.bodies.push(Body { id: BodyId::of(fid), name: upper_name.clone(), reference: false, part: None, geom: BodyGeom::new(up) });
             }
-            FeatureKind::ImportStep { import, reference, translate } => {
+            FeatureKind::ImportStep { import, reference, translate, excluded_parts } => {
                 let imp = self.doc.import(*import).ok_or_else(|| Fail::msg(format!("import {import:?} missing")))?;
                 let xc = self.step_xcaf(&imp.blob)?;
                 let (mut s, parts) = (xc.shape.clone(), xc.parts.clone());
@@ -1523,16 +1533,52 @@ impl Ctx<'_> {
                 }
                 let sub: Vec<SubPart> = parts.iter().map(|p| SubPart { name: p.name.clone(), color: p.color }).collect();
                 if *reference {
-                    // the whole assembly is one locked reference body with named,
-                    // coloured sub-parts
-                    let face_part = s.face_owners()?;
-                    let face_color = if styled { xc.face_colors.clone() } else { Vec::new() };
-                    let app = Appearance { parts: sub, face_part, face_color };
-                    st.bodies.push(Body { id: BodyId::of(fid), name: imp.name.clone(), reference: true, part: None, geom: BodyGeom::with_appearance(s, app) });
+                    if excluded_parts.is_empty() {
+                        // the whole assembly is one locked reference body with named,
+                        // coloured sub-parts
+                        let face_part = s.face_owners()?;
+                        let face_color = if styled { xc.face_colors.clone() } else { Vec::new() };
+                        let app = Appearance { parts: sub, face_part, face_color };
+                        st.bodies.push(Body { id: BodyId::of(fid), name: imp.name.clone(), reference: true, part: None, geom: BodyGeom::with_appearance(s, app) });
+                    } else {
+                        let owners = if styled { s.face_owners()? } else { Vec::new() };
+                        let mut kept_shapes: Vec<Shape> = Vec::new();
+                        let mut face_part: Vec<u32> = Vec::new();
+                        let mut face_color: Vec<Option<[f32; 3]>> = Vec::new();
+                        for (k, solid) in s.solids()?.into_iter().enumerate() {
+                            if excluded_parts.contains(&(k as u32)) {
+                                continue;
+                            }
+                            let nf = solid.count(occt::ShapeKind::Face) as usize;
+                            face_part.extend(std::iter::repeat_n(k as u32, nf));
+                            if styled {
+                                let mut fc: Vec<Option<[f32; 3]>> = owners
+                                    .iter()
+                                    .zip(&xc.face_colors)
+                                    .filter(|(o, _)| **o as usize == k)
+                                    .map(|(_, c)| *c)
+                                    .collect();
+                                if fc.len() != nf {
+                                    fc = vec![None; nf];
+                                }
+                                face_color.extend(fc);
+                            }
+                            kept_shapes.push(solid);
+                        }
+                        if !kept_shapes.is_empty() {
+                            let refs: Vec<&Shape> = kept_shapes.iter().collect();
+                            let comp = Shape::compound(&refs)?;
+                            let app = Appearance { parts: sub, face_part, face_color };
+                            st.bodies.push(Body { id: BodyId::of(fid), name: imp.name.clone(), reference: true, part: None, geom: BodyGeom::with_appearance(comp, app) });
+                        }
+                    }
                 } else {
                     // a solid's faces are, in order, the compound faces it owns
                     let owners = if styled { s.face_owners()? } else { Vec::new() };
                     for (k, solid) in s.solids()?.into_iter().enumerate() {
+                        if excluded_parts.contains(&(k as u32)) {
+                            continue;
+                        }
                         let sp = sub.get(k).cloned().unwrap_or(SubPart { name: format!("{} {}", imp.name, k + 1), color: None });
                         let nf = solid.count(occt::ShapeKind::Face) as usize;
                         let mut face_color: Vec<Option<[f32; 3]>> =

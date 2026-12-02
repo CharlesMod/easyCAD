@@ -274,7 +274,7 @@ mod tests {
         d
     }
     fn blk() -> FeatureKind {
-        FeatureKind::ImportStep { import: crate::feature::ImportId(1), reference: false, translate: glam::DVec3::ZERO }
+        FeatureKind::ImportStep { import: crate::feature::ImportId(1), reference: false, translate: glam::DVec3::ZERO, excluded_parts: Vec::new() }
     }
     fn names(d: &DocData) -> Vec<&str> {
         d.features.iter().map(|f| f.name.as_str()).collect()

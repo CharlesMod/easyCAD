@@ -81,6 +81,10 @@ Windows, SmartScreen needs **More info → Run anyway**. The Windows build is ne
 ### Drawings, import and export
 - **2D drawings:** views by cube face, iso corner or any rotation; associative dimensions, notes,
   balloons, a BOM table and a title block. Export as PDF, DXF or SVG.
+- **Open any CAD file:** STEP, IGES, BREP, STL, OBJ, GLB/glTF or a Fusion 360 `.f3d` / `.fxd`
+  starts a new document with its solids as editable bodies, centred and resting on the ground at
+  the origin. Fusion files must carry a STEP or mesh inside; Fusion's own geometry is a closed
+  format, so export STEP from Fusion when Open says so.
 - **Import:** STEP, DXF, STL, OBJ, GLB/glTF.
 - **Export:** STEP, STL and 3MF, for parts or whole assemblies.
 

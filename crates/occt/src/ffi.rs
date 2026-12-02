@@ -270,6 +270,10 @@ pub mod bridge {
             roots: &mut Vec<u32>,
         ) -> Result<UniquePtr<Shape>>;
         fn read_step_file(path: &str) -> Result<UniquePtr<Shape>>;
+        fn read_iges_file(path: &str) -> Result<UniquePtr<Shape>>;
+        fn read_brep_file(path: &str) -> Result<UniquePtr<Shape>>;
+        fn write_iges_file(s: &Shape, path: &str) -> Result<()>;
+        fn write_brep_file(s: &Shape, path: &str) -> Result<()>;
         fn read_step_str(data: &str) -> Result<UniquePtr<Shape>>;
         fn write_step_file(s: &Shape, path: &str) -> Result<()>;
         fn write_step_str(s: &Shape) -> Result<String>;

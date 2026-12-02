@@ -3,7 +3,7 @@
 
 /// Static libs in dependency order (dependents first) for single-pass linkers.
 const OCCT_LIBS: &[&str] = &[
-    "TKDESTEP", "TKDESTL", "TKDE", "TKXCAF", "TKVCAF", "TKCAF", "TKV3d", "TKService", "TKLCAF", "TKCDF", "TKXSBase",
+    "TKDEIGES", "TKDESTEP", "TKDESTL", "TKDE", "TKXCAF", "TKVCAF", "TKCAF", "TKV3d", "TKService", "TKLCAF", "TKCDF", "TKXSBase",
     "TKHLR", "TKFeat", "TKOffset", "TKFillet", "TKBool", "TKBO", "TKMesh",
     "TKShHealing", "TKPrim", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase",
     "TKG3d", "TKG2d", "TKMath", "TKernel",

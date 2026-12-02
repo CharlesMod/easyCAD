@@ -641,7 +641,7 @@ fn front_edge(app: &EasyCadApp, name: &str, top: bool) -> PickKey {
     let m = app.model.as_ref().unwrap();
     let mut best: Option<(f64, PickKey)> = None;
     for c in m.ctx.iter().filter(|c| c.path == path && !c.mb.body.reference) {
-        for e in &c.mb.edges {
+        for e in c.mb.edges.iter() {
             if e.kind != easycad_model::occt::CurveKind::Line || e.tangent.x.abs() < 0.99 || e.length < 20.0 {
                 continue;
             }
