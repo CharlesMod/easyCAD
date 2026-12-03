@@ -2604,11 +2604,18 @@ fn canvas(s: &mut SketchSession, ui: &mut Ui) -> bool {
             ui.ctx().request_repaint();
         }
         if let Some(i) = ph {
-            ui.ctx().set_cursor_icon(if s.edge_projected(i) { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::PointingHand });
-            resp.clone().on_hover_text(project_tip(s));
+            let done = s.edge_projected(i);
+            ui.ctx().set_cursor_icon(if done { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::PointingHand });
+            resp.clone().on_hover_text(if done { "Already projected" } else { "Click to project edge" });
         } else if let Some(pf) = pf {
-            ui.ctx().set_cursor_icon(if s.face_missing(pf).is_empty() { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::PointingHand });
-            resp.clone().on_hover_text(project_tip(s));
+            let n = s.face_missing(pf).len();
+            ui.ctx().set_cursor_icon(if n == 0 { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::PointingHand });
+            let tip = match n {
+                0 => "Already projected".to_string(),
+                1 => "Click to project face outline (1 edge)".to_string(),
+                n => format!("Click to project face outline ({n} edges)"),
+            };
+            resp.clone().on_hover_text(tip);
         }
     } else if s.project_hover.take().is_some() | s.project_hover_face.take().is_some() {
         ui.ctx().request_repaint();

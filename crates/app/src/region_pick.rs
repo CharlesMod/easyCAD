@@ -21,7 +21,12 @@ pub struct RegionGeom {
     pub tris: Vec<[usize; 3]>,
 }
 
-type Cache = HashMap<(String, SketchId), (Sketch, Arc<Vec<RegionGeom>>)>;
+struct CachedRegions {
+    geoms: Arc<Vec<RegionGeom>>,
+    regions: Vec<Region>,
+}
+
+type Cache = HashMap<(String, SketchId), (Sketch, Arc<CachedRegions>)>;
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
@@ -29,6 +34,10 @@ thread_local! {
 
 thread_local! {
     static ONE: RefCell<Option<(Sketch, Arc<Vec<RegionGeom>>)>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    static HOVER_CACHE: RefCell<Option<(u64, Option<usize>)>> = const { RefCell::new(None) };
 }
 
 /// Regions of a sketch with their triangles (one-slot cache, for the sketch editor).
@@ -58,7 +67,7 @@ fn build(sk: &Sketch) -> Arc<Vec<RegionGeom>> {
     )
 }
 
-fn geoms(doc_id: &str, id: SketchId, sk: &Sketch) -> Arc<Vec<RegionGeom>> {
+fn cached_regions(doc_id: &str, id: SketchId, sk: &Sketch) -> Arc<CachedRegions> {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let k = (doc_id.to_string(), id);
@@ -67,17 +76,19 @@ fn geoms(doc_id: &str, id: SketchId, sk: &Sketch) -> Arc<Vec<RegionGeom>> {
                 return g.clone();
             }
         }
-        let g = build(sk);
-        c.insert(k, (sk.clone(), g.clone()));
-        g
+        let geoms = build(sk);
+        let regions = geoms.iter().map(|r| r.region.clone()).collect();
+        let entry = Arc::new(CachedRegions { geoms, regions });
+        c.insert(k, (sk.clone(), entry.clone()));
+        entry
     })
 }
 
 /// The regions of the sketch the open dialog extrudes/revolves, if it is one.
-fn target(app: &EasyCadApp) -> Option<(SketchId, Sketch, Arc<Vec<RegionGeom>>)> {
+fn target(app: &EasyCadApp) -> Option<(SketchId, Sketch, Arc<CachedRegions>)> {
     let (id, _) = app.dialog.as_ref()?.region_target()?;
     let sk = app.view().sketch(id)?.clone();
-    let g = geoms(&app.doc.data.doc_id, id, &sk);
+    let g = cached_regions(&app.doc.data.doc_id, id, &sk);
     Some((id, sk, g))
 }
 
@@ -97,14 +108,29 @@ fn unproject(app: &EasyCadApp, sk: &Sketch, l: Vec2, size: Vec2) -> Option<DVec2
     Some(pl.to_local(o + d * t))
 }
 
-fn hover_region(app: &EasyCadApp, ui_pos: Option<Pos2>, rect: Rect) -> Option<(usize, Arc<Vec<RegionGeom>>, SketchId, Sketch)> {
-    let (id, sk, g) = target(app)?;
+fn hover_region_in(app: &EasyCadApp, sk: &Sketch, cached: &Arc<CachedRegions>, ui_pos: Option<Pos2>, rect: Rect) -> Option<usize> {
     let p = ui_pos?;
     let l = p - rect.min;
-    let q = unproject(app, &sk, Vec2::new(l.x, l.y), Vec2::new(rect.width(), rect.height()))?;
-    let regs: Vec<Region> = g.iter().map(|r| r.region.clone()).collect();
-    let i = region_at(&regs, q)?;
-    Some((i, g, id, sk))
+    let size = Vec2::new(rect.width(), rect.height());
+    let (o, d) = app.camera.ray(Vec2::new(l.x, l.y), size);
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        [o.x, o.y, o.z, d.x, d.y, d.z].map(f32::to_bits).hash(&mut h);
+        (Arc::as_ptr(cached) as usize).hash(&mut h);
+        h.finish()
+    };
+    HOVER_CACHE.with(|c| {
+        if let Some((old_k, ans)) = *c.borrow() {
+            if old_k == key {
+                return ans;
+            }
+        }
+        let ans = unproject(app, sk, Vec2::new(l.x, l.y), size)
+            .and_then(|q| region_at(&cached.regions, q));
+        *c.borrow_mut() = Some((key, ans));
+        ans
+    })
 }
 
 /// Toggle region `i` in the open dialog's selection (starting from what it picks now).
@@ -129,26 +155,26 @@ pub fn interact(app: &mut EasyCadApp, resp: &Response, rect: Rect) -> bool {
     if !resp.clicked_by(egui::PointerButton::Primary) {
         return false;
     }
-    let pos = resp.interact_pointer_pos();
-    let Some((i, g, _, sk)) = hover_region(app, pos, rect) else { return false };
-    let regs: Vec<Region> = g.iter().map(|r| r.region.clone()).collect();
-    toggle(app, &sk, &regs, i);
+    let Some((_, sk, cached)) = target(app) else { return false };
+    let Some(i) = hover_region_in(app, &sk, &cached, resp.interact_pointer_pos(), rect) else {
+        return false;
+    };
+    toggle(app, &sk, &cached.regions, i);
     app.request_preview();
     true
 }
 
 /// Fill the selected regions and tint the hovered one.
 pub fn paint(app: &EasyCadApp, painter: &Painter, rect: Rect, hover: Option<Pos2>) {
-    let Some((_, sk, g)) = target(app) else { return };
+    let Some((_, sk, cached)) = target(app) else { return };
     let Some((_, sel)) = app.dialog.as_ref().and_then(|d| d.region_target()) else { return };
-    let regs: Vec<Region> = g.iter().map(|r| r.region.clone()).collect();
-    let picked = selected_regions(sel, &sk, &regs);
-    let hov = hover_region(app, hover, rect).map(|h| h.0);
+    let picked = selected_regions(sel, &sk, &cached.regions);
+    let hov = hover_region_in(app, &sk, &cached, hover, rect);
     let size = Vec2::new(rect.width(), rect.height());
     let a = theme::ACCENT;
     let sel_col = Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 110);
     let hov_col = Color32::from_rgba_unmultiplied(255, 255, 255, 46);
-    for (i, rg) in g.iter().enumerate() {
+    for (i, rg) in cached.geoms.iter().enumerate() {
         let is_sel = picked.contains(&i);
         let is_hov = hov == Some(i);
         if !is_sel && !is_hov {

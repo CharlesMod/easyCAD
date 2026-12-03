@@ -405,8 +405,8 @@ impl AsmCaches {
     fn mesh_entry(&mut self, body: &easycad_model::regen::Body, mesh: &Arc<Mesh>) -> &MeshEntry {
         let k = (Arc::as_ptr(mesh) as usize, body.id);
         self.meshes.entry(k).or_insert_with(|| {
-            let faces = Arc::new(body.shape().faces().unwrap_or_default());
-            let edges = Arc::new(body.shape().edges().unwrap_or_default());
+            let faces = body.faces_cached();
+            let edges = body.edges_cached();
             let mut bb: Option<BBox> = None;
             for p in &mesh.positions {
                 let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);

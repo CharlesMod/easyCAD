@@ -299,6 +299,13 @@ impl EdgeSelector {
     pub fn resolve(&self, shape: &Shape) -> Result<Vec<u32>, SelectError> {
         let edges = shape.edges()?;
         let scale = shape.bbox()?.size().length().max(1.0);
+        self.resolve_with_edges(shape, &edges, scale)
+    }
+
+    /// Resolve against pre-extracted `edges` and `scale`, avoiding repeated OCCT
+    /// `shape.edges()` / `shape.bbox()` traversals when resolving many selectors
+    /// on the same body (e.g. associative sketch projections).
+    pub fn resolve_with_edges(&self, shape: &Shape, edges: &[EdgeInfo], scale: f64) -> Result<Vec<u32>, SelectError> {
         let mut out: Vec<u32> = match self {
             EdgeSelector::Hint { midpoint, tangent, kind } => {
                 let t = tangent.normalize_or_zero();

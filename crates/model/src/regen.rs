@@ -22,10 +22,13 @@ use crate::process::{Fit, FitClass, ProcessProfile, TeardropStyle};
 use crate::select::{resolve_edges, resolve_faces, FaceSelector, SelectError, Selector};
 use crate::sketch::{segment_point, Sketch, SolveReport};
 
-/// Geometry of a body plus its lazily computed display mesh.
+/// Geometry of a body plus its lazily computed display mesh and cached topology.
 pub struct BodyGeom {
     pub shape: Shape,
     meshes: [OnceLock<Result<Arc<Mesh>, String>>; 3],
+    faces: OnceLock<Arc<Vec<occt::FaceInfo>>>,
+    edges: OnceLock<Arc<Vec<occt::EdgeInfo>>>,
+    bbox_scale: OnceLock<f64>,
     /// Names/colours of sub-parts (imported STEP assemblies).
     pub appearance: Option<Appearance>,
     /// Mesh bodies: the closed triangle mesh that *is* the body (`shape` is then an
@@ -56,15 +59,39 @@ pub const DEFAULT_COLOR: [f32; 3] = [0.72, 0.74, 0.78];
 
 impl BodyGeom {
     pub fn new(shape: Shape) -> Arc<Self> {
-        Arc::new(BodyGeom { shape, meshes: Default::default(), appearance: None, solid_mesh: None })
+        Arc::new(BodyGeom {
+            shape,
+            meshes: Default::default(),
+            faces: OnceLock::new(),
+            edges: OnceLock::new(),
+            bbox_scale: OnceLock::new(),
+            appearance: None,
+            solid_mesh: None,
+        })
     }
     /// A mesh body's geometry.
     pub fn from_mesh(m: MeshSolid) -> Arc<Self> {
         let shape = Shape::compound(&[]).expect("empty compound");
-        Arc::new(BodyGeom { shape, meshes: Default::default(), appearance: None, solid_mesh: Some(Arc::new(m)) })
+        Arc::new(BodyGeom {
+            shape,
+            meshes: Default::default(),
+            faces: OnceLock::new(),
+            edges: OnceLock::new(),
+            bbox_scale: OnceLock::new(),
+            appearance: None,
+            solid_mesh: Some(Arc::new(m)),
+        })
     }
     pub fn with_appearance(shape: Shape, appearance: Appearance) -> Arc<Self> {
-        Arc::new(BodyGeom { shape, meshes: Default::default(), appearance: Some(appearance), solid_mesh: None })
+        Arc::new(BodyGeom {
+            shape,
+            meshes: Default::default(),
+            faces: OnceLock::new(),
+            edges: OnceLock::new(),
+            bbox_scale: OnceLock::new(),
+            appearance: Some(appearance),
+            solid_mesh: None,
+        })
     }
 }
 
@@ -142,6 +169,30 @@ impl Body {
     pub fn shape(&self) -> &Shape {
         &self.geom.shape
     }
+
+    /// Cached face topology of this body (computed once per `BodyGeom`).
+    pub fn faces_cached(&self) -> Arc<Vec<occt::FaceInfo>> {
+        self.geom
+            .faces
+            .get_or_init(|| Arc::new(self.geom.shape.faces().unwrap_or_default()))
+            .clone()
+    }
+
+    /// Cached edge topology of this body (computed once per `BodyGeom`).
+    pub fn edges_cached(&self) -> Arc<Vec<occt::EdgeInfo>> {
+        self.geom
+            .edges
+            .get_or_init(|| Arc::new(self.geom.shape.edges().unwrap_or_default()))
+            .clone()
+    }
+
+    /// Cached diagonal scale of this body's bounding box (`>= 1.0`).
+    pub fn bbox_scale(&self) -> f64 {
+        *self
+            .geom
+            .bbox_scale
+            .get_or_init(|| self.geom.shape.bbox().map(|b| b.size().length().max(1.0)).unwrap_or(1.0))
+    }
     /// The triangle mesh of a mesh body.
     pub fn mesh_solid(&self) -> Option<&MeshSolid> {
         self.geom.solid_mesh.as_deref()
@@ -182,7 +233,15 @@ impl Body {
                 // the moved shape tessellates the same: move the meshes already made
                 let r = if angle_deg.abs() > 1e-12 { glam::DMat3::from_axis_angle(axis.normalize(), angle_deg.to_radians()) } else { glam::DMat3::IDENTITY };
                 let xf = glam::DAffine3 { matrix3: r, translation: v };
-                let g = BodyGeom { shape: s, meshes: Default::default(), appearance: self.geom.appearance.clone(), solid_mesh: None };
+                let g = BodyGeom {
+                    shape: s,
+                    meshes: Default::default(),
+                    faces: OnceLock::new(),
+                    edges: OnceLock::new(),
+                    bbox_scale: OnceLock::new(),
+                    appearance: self.geom.appearance.clone(),
+                    solid_mesh: None,
+                };
                 for (k, slot) in self.geom.meshes.iter().enumerate() {
                     if let Some(Ok(m)) = slot.get() {
                         let _ = g.meshes[k].set(Ok(Arc::new(move_mesh(m, &xf))));
@@ -2429,8 +2488,9 @@ fn relink_one(sk: &mut Sketch, i: usize, st: &ModelState) -> Result<(), String> 
     let src = sk.proj_srcs[i].clone();
     let body = st.bodies.iter().find(|b| b.id == src.body).ok_or("its body no longer exists")?;
     let shape = body.shape();
-    let edges = shape.edges().map_err(|e| e.to_string())?;
-    let idx = match src.edge.resolve(shape) {
+    let edges = body.edges_cached();
+    let scale = body.bbox_scale();
+    let idx = match src.edge.resolve_with_edges(shape, &edges, scale) {
         Ok(v) if !v.is_empty() => v[0],
         Ok(_) | Err(crate::select::SelectError::Unresolved { .. }) => {
             src.sig.and_then(|s| s.find_like(&edges, sk.plane.normal)).ok_or("no matching edge")?

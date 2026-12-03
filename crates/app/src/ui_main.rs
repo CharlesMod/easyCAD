@@ -1266,7 +1266,32 @@ fn browser_doc_contents(app: &mut EasyCadApp, ui: &mut Ui, assembly: bool) {
 
             if expanded {
                 let excluded = step_excluded.as_deref().unwrap_or(&[]);
+                let filt_id = exp_id.with("filter");
+                let mut filt: String = ui.data(|d| d.get_temp::<String>(filt_id)).unwrap_or_default();
+                if sub_parts.len() > 8 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(52.0);
+                        let resp_f = ui.add(
+                            egui::TextEdit::singleline(&mut filt)
+                                .hint_text("Filter parts… (e.g. H1, USB)")
+                                .desired_width((ui.available_width() - 34.0).max(80.0)),
+                        );
+                        if resp_f.changed() {
+                            ui.data_mut(|d| d.insert_temp(filt_id, filt.clone()));
+                        }
+                        if !filt.is_empty() && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                            filt.clear();
+                            ui.data_mut(|d| d.insert_temp(filt_id, String::new()));
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+                let q = filt.trim().to_lowercase();
+                let total_parts = sub_parts.len();
                 for (k, (pname, pcol)) in sub_parts.iter().enumerate() {
+                    if !q.is_empty() && !pname.to_lowercase().contains(&q) {
+                        continue;
+                    }
                     let pidx = k as u32;
                     let is_excluded = excluded.contains(&pidx);
                     let (sr, sresp) = row(ui, 56.0, 26.0, false);
@@ -1337,6 +1362,14 @@ fn browser_doc_contents(app: &mut EasyCadApp, ui: &mut Ui, assembly: bool) {
                         let txt = if is_excluded { "Restore part" } else { "Hide / remove part" };
                         if ui.button(txt).clicked() {
                             app.toggle_step_part(id.feature, pidx, short);
+                            ui.close();
+                        }
+                        if ui.button("Isolate this part").clicked() {
+                            app.isolate_step_part(id.feature, pidx, total_parts, short);
+                            ui.close();
+                        }
+                        if !excluded.is_empty() && ui.button("Restore all hidden parts").clicked() {
+                            app.show_all_step_parts(id.feature);
                             ui.close();
                         }
                     });

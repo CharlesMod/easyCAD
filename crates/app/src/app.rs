@@ -1139,6 +1139,29 @@ impl EasyCadApp {
         }
     }
 
+    /// Hide all sub-parts of an `ImportStep` except `keep_idx` (undoable).
+    pub fn isolate_step_part(&mut self, fid: FeatureId, keep_idx: u32, total: usize, part_name: &str) {
+        let scope = self.scope();
+        let label = format!("Isolate STEP part {part_name}");
+        let r = crate::scope::edit(&mut self.doc, scope, &label, |d| {
+            let f = d
+                .feature_mut(fid)
+                .ok_or_else(|| DocError::Other("STEP feature not found".into()))?;
+            if let easycad_model::feature::FeatureKind::ImportStep { excluded_parts, .. } = &mut f.kind {
+                *excluded_parts = (0..total as u32).filter(|&i| i != keep_idx).collect();
+            }
+            Ok::<_, DocError>(())
+        });
+        match r {
+            Ok(()) => {
+                self.selection.retain(|k| k.body.feature != fid);
+                self.request_model();
+                self.toast(format!("Isolated {part_name}"));
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
     /// Restore all hidden/removed sub-parts of an `ImportStep` feature (undoable).
     pub fn show_all_step_parts(&mut self, fid: FeatureId) {
         let scope = self.scope();
