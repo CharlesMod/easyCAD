@@ -388,6 +388,14 @@ type VertexColors = Arc<Vec<[f32; 3]>>;
 /// picker BVH, OCCT topology, and mesh bounds.
 type MeshEntry = (Arc<Mesh>, Arc<BodyPicker>, Arc<Vec<FaceInfo>>, Arc<Vec<EdgeInfo>>, Option<BBox>);
 
+/// Cached section-cut result for one body at one plane + quality.
+type CutKey = (usize, BodyId, [u64; 6], MeshQuality);
+type CutEntry = (MeshedBody, Option<Arc<Mesh>>, bool);
+
+fn plane_bits(o: DVec3, n: DVec3) -> [u64; 6] {
+    [o.x.to_bits(), o.y.to_bits(), o.z.to_bits(), n.x.to_bits(), n.y.to_bits(), n.z.to_bits()]
+}
+
 /// Worker-side caches shared across regens, previews, and assemblies.
 #[derive(Default)]
 struct AsmCaches {
@@ -399,9 +407,33 @@ struct AsmCaches {
     /// unique): the same `Arc` every regeneration, so the viewport's image cache
     /// and the GPU upload see an unchanged body as unchanged.
     colors: HashMap<usize, (Arc<Mesh>, Option<VertexColors>)>,
+    /// Per (whole mesh pointer, body id, plane, quality): cached section cut.
+    cuts: HashMap<CutKey, (Arc<Mesh>, CutEntry)>,
 }
 
 impl AsmCaches {
+    fn cut_body_cached(
+        &mut self,
+        b: &easycad_model::regen::Body,
+        whole: Option<&Arc<Mesh>>,
+        o: DVec3,
+        n: DVec3,
+        q: MeshQuality,
+    ) -> Option<CutEntry> {
+        if let Some(w) = whole {
+            let key: CutKey = (Arc::as_ptr(w) as usize, b.id, plane_bits(o, n), q);
+            if let Some((_, entry)) = self.cuts.get(&key) {
+                return Some(entry.clone());
+            }
+            let res = cut_body_ex(b, o, n, q)?;
+            if self.cuts.len() >= 128 {
+                self.cuts.clear();
+            }
+            self.cuts.insert(key, (w.clone(), res.clone()));
+            return Some(res);
+        }
+        cut_body_ex(b, o, n, q)
+    }
     fn mesh_entry(&mut self, body: &easycad_model::regen::Body, mesh: &Arc<Mesh>) -> &MeshEntry {
         let k = (Arc::as_ptr(mesh) as usize, body.id);
         self.meshes.entry(k).or_insert_with(|| {
@@ -685,8 +717,9 @@ fn process(
     if let Some((o, n)) = r.cut {
         // section view (GUI_NEEDS #9): keep what is behind the plane, add the caps
         for b in &mut bodies {
-            if let Some((mb, cap, clipped)) = cut_body_ex(&b.body, o, n, r.quality) {
-                if let Some(whole) = b.mesh.clone().filter(|_| clipped || !kept_whole(&mb, b)) {
+            let whole_mesh = b.mesh.clone();
+            if let Some((mb, cap, clipped)) = acache.cut_body_cached(&b.body, whole_mesh.as_ref(), o, n, r.quality) {
+                if let Some(whole) = whole_mesh.filter(|_| clipped || !kept_whole(&mb, b)) {
                     cut_away.insert(b.body.id, whole);
                 }
                 if clipped {
@@ -705,8 +738,9 @@ fn process(
         for c in &mut ctx {
             let inv = c.xf.inverse();
             let (lo, ln) = (inv.transform_point3(o), inv.transform_vector3(n));
-            if let Some((mb, cap, clipped)) = cut_body_ex(&c.mb.body, lo, ln, r.quality) {
-                if let Some(whole) = c.mb.mesh.clone().filter(|_| clipped || !kept_whole(&mb, &c.mb)) {
+            let whole_mesh = c.mb.mesh.clone();
+            if let Some((mb, cap, clipped)) = acache.cut_body_cached(&c.mb.body, whole_mesh.as_ref(), lo, ln, r.quality) {
+                if let Some(whole) = whole_mesh.filter(|_| clipped || !kept_whole(&mb, &c.mb)) {
                     cut_away.insert(c.key, whole);
                 }
                 if clipped {
@@ -763,6 +797,12 @@ pub fn cut_body(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(MeshedB
 /// that still pokes through the plane) so the body's mesh was clipped at the plane
 /// instead: no cap, but nothing is ever drawn past the plane.
 pub fn cut_body_ex(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(MeshedBody, Option<Arc<Mesh>>, bool)> {
+    // Reference bodies (e.g. multi-part PCB STEP imports) never draw a section cap,
+    // so clipping their cached display mesh directly avoids a multi-second OCCT B-rep
+    // boolean cut and re-tessellation on every section toggle.
+    if b.reference {
+        return clip_fallback(b, o, n, q);
+    }
     match b.section_view(o, n, q) {
         Ok(sv) => {
             let kept = match sv.kept {
@@ -782,15 +822,14 @@ pub fn cut_body_ex(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(Mesh
             }
             Some((
                 MeshedBody {
-                    faces: Arc::new(kept.shape().faces().unwrap_or_default()),
-                    edges: Arc::new(kept.shape().edges().unwrap_or_default()),
+                    faces: kept.faces_cached(),
+                    edges: kept.edges_cached(),
                     mesh,
                     error: None,
                     colors: None,
                     body: kept,
                 },
-                // references (a PCB) are cut but get no cap: they draw translucent
-                if b.reference { None } else { sv.cap_mesh },
+                sv.cap_mesh,
                 false,
             ))
         }
@@ -800,7 +839,23 @@ pub fn cut_body_ex(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(Mesh
 
 fn clip_fallback(b: &Body, o: DVec3, n: DVec3, q: MeshQuality) -> Option<(MeshedBody, Option<Arc<Mesh>>, bool)> {
     let whole = b.mesh_quality(q).ok()?;
-    let (faces, edges) = (Arc::new(b.shape().faces().unwrap_or_default()), Arc::new(b.shape().edges().unwrap_or_default()));
+    let nn = n.normalize_or_zero();
+    let mut min_d = f64::INFINITY;
+    let mut max_d = f64::NEG_INFINITY;
+    for p in &whole.positions {
+        let d = (DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) - o).dot(nn);
+        min_d = min_d.min(d);
+        max_d = max_d.max(d);
+    }
+    let (faces, edges) = (b.faces_cached(), b.edges_cached());
+    if max_d <= 0.0 {
+        // Entire body is behind the plane: keep whole mesh untouched.
+        return Some((MeshedBody { body: b.clone(), mesh: Some(whole), error: None, colors: None, faces, edges }, None, false));
+    }
+    if min_d >= 0.0 {
+        // Entire body is in front of the plane: nothing left (still record cut_away wireframe).
+        return Some((MeshedBody { body: b.clone(), mesh: None, error: None, colors: None, faces: Arc::new(Vec::new()), edges: Arc::new(Vec::new()) }, None, true));
+    }
     let mesh = clip_mesh(&whole, o, n);
     Some((MeshedBody { body: b.clone(), mesh: mesh.map(Arc::new), error: None, colors: None, faces, edges }, None, true))
 }

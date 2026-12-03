@@ -175,6 +175,9 @@ pub struct EasyCadApp {
     pub section: Option<SectionUi>,
     /// Bounds of the uncut model, for placing the section plane.
     pub section_bbox: Option<easycad_model::occt::BBox>,
+    /// Cached uncut model output from before sectioning was turned on, so toggling
+    /// sectioning off at the same revision/scope/quality is instant (0 ms).
+    pub section_uncut: Option<(u64, Vec<easycad_model::assembly::OccurrenceId>, easycad_model::regen::MeshQuality, Arc<Output>)>,
     /// Overhang heat map (view toolbar).
     pub overhang: crate::ui_overhang::OverhangUi,
     /// Google Drive sync (inert unless the binary starts it).
@@ -304,6 +307,7 @@ impl EasyCadApp {
             asm_explode_rect: None,
             section: None,
             section_bbox: None,
+            section_uncut: None,
             overhang: Default::default(),
             cloud: crate::cloud::Cloud::disabled(),
             show_perf: std::env::var_os("EASYCAD_PROFILE").is_some(),
@@ -371,14 +375,32 @@ impl EasyCadApp {
     /// viewer, on the horizontal axis most along the view.
     pub fn toggle_section(&mut self) {
         if self.section.take().is_none() {
+            if let Some(m) = self.model.clone() {
+                self.section_uncut = Some((
+                    self.doc.data.revision,
+                    self.active.clone(),
+                    self.settings.mesh.quality(),
+                    m,
+                ));
+            }
             let f = self.camera.forward();
             // a vertical cut shows the wall profile; Z only when looking straight down
             let axis = if f.z.abs() > 0.95 { 2 } else if f.x.abs() > f.y.abs() { 0 } else { 1 };
             self.section_bbox = self.model.as_ref().and_then(|m| m.bbox);
             // normal towards the viewer: what stays is behind the plane
             self.section = Some(SectionUi { axis, at: 0.5, flip: f[axis] > 0.0 });
+            self.request_model();
+        } else {
+            let key = (self.doc.data.revision, self.active.clone(), self.settings.mesh.quality());
+            if let Some((rev, act, q, uncut)) = self.section_uncut.take() {
+                if (rev, act, q) == key && self.active_count().is_none() {
+                    self.model = Some(uncut);
+                    self.model_dirty = false;
+                    return;
+                }
+            }
+            self.request_model();
         }
-        self.request_model();
     }
 
     /// The component being edited (`ROOT` unless a component is active).
@@ -1302,6 +1324,7 @@ impl EasyCadApp {
         self.active = Vec::new();
         self.explode = 0.0;
         self.section = None;
+        self.section_uncut = None;
         self.asm = Default::default();
         self.request_model();
     }

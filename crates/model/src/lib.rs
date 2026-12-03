@@ -5,6 +5,7 @@
 pub mod assembly;
 pub mod branch;
 pub mod datum;
+pub mod disk_cache;
 pub mod document;
 pub mod drawing;
 pub mod dxf;

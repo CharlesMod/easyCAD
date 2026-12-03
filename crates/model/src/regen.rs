@@ -29,6 +29,7 @@ pub struct BodyGeom {
     faces: OnceLock<Arc<Vec<occt::FaceInfo>>>,
     edges: OnceLock<Arc<Vec<occt::EdgeInfo>>>,
     bbox_scale: OnceLock<f64>,
+    mesh_cache_key: OnceLock<u64>,
     /// Names/colours of sub-parts (imported STEP assemblies).
     pub appearance: Option<Appearance>,
     /// Mesh bodies: the closed triangle mesh that *is* the body (`shape` is then an
@@ -65,6 +66,7 @@ impl BodyGeom {
             faces: OnceLock::new(),
             edges: OnceLock::new(),
             bbox_scale: OnceLock::new(),
+            mesh_cache_key: OnceLock::new(),
             appearance: None,
             solid_mesh: None,
         })
@@ -78,6 +80,7 @@ impl BodyGeom {
             faces: OnceLock::new(),
             edges: OnceLock::new(),
             bbox_scale: OnceLock::new(),
+            mesh_cache_key: OnceLock::new(),
             appearance: None,
             solid_mesh: Some(Arc::new(m)),
         })
@@ -89,9 +92,14 @@ impl BodyGeom {
             faces: OnceLock::new(),
             edges: OnceLock::new(),
             bbox_scale: OnceLock::new(),
+            mesh_cache_key: OnceLock::new(),
             appearance: Some(appearance),
             solid_mesh: None,
         })
+    }
+    /// Attach a stable content-addressed key for persistent mesh caching.
+    pub fn set_mesh_cache_key(&self, key: u64) {
+        let _ = self.mesh_cache_key.set(key);
     }
 }
 
@@ -239,6 +247,7 @@ impl Body {
                     faces: OnceLock::new(),
                     edges: OnceLock::new(),
                     bbox_scale: OnceLock::new(),
+                    mesh_cache_key: OnceLock::new(),
                     appearance: self.geom.appearance.clone(),
                     solid_mesh: None,
                 };
@@ -304,7 +313,19 @@ impl Body {
             }
         }
         let (l, a) = q.deflection();
-        self.geom.meshes[q.slot()].get_or_init(|| self.geom.shape.tessellate(l, a).map(Arc::new).map_err(|e| e.0)).clone()
+        self.geom.meshes[q.slot()]
+            .get_or_init(|| {
+                if let Some(&ck) = self.geom.mesh_cache_key.get() {
+                    if let Some(cached) = crate::disk_cache::load_mesh(ck, q) {
+                        return Ok(Arc::new(cached));
+                    }
+                    let m = self.geom.shape.tessellate(l, a).map_err(|e| e.0)?;
+                    crate::disk_cache::save_mesh(ck, q, &m);
+                    return Ok(Arc::new(m));
+                }
+                self.geom.shape.tessellate(l, a).map(Arc::new).map_err(|e| e.0)
+            })
+            .clone()
     }
 }
 
@@ -343,6 +364,26 @@ impl Body {
             return Ok(SectionView { kept, cap: None, cap_mesh: None, outline: Vec::new() });
         }
         let shape = self.shape();
+        if let Ok(bb) = shape.bbox() {
+            let mut min_d = f64::INFINITY;
+            let mut max_d = f64::NEG_INFINITY;
+            for i in 0..8 {
+                let p = DVec3::new(
+                    if i & 1 == 0 { bb.min.x } else { bb.max.x },
+                    if i & 2 == 0 { bb.min.y } else { bb.max.y },
+                    if i & 4 == 0 { bb.min.z } else { bb.max.z },
+                );
+                let d = (p - origin).dot(n);
+                min_d = min_d.min(d);
+                max_d = max_d.max(d);
+            }
+            if max_d <= 1e-6 {
+                return Ok(SectionView { kept: Some(self.clone()), cap: None, cap_mesh: None, outline: Vec::new() });
+            }
+            if min_d >= -1e-6 {
+                return Ok(SectionView { kept: None, cap: None, cap_mesh: None, outline: Vec::new() });
+            }
+        }
         let (below, above) = shape.split(origin, n).map_err(|e| e.0)?;
         let kept = match (below, above) {
             (Some(b), _) => Some(Body { geom: BodyGeom::new(b), ..self.clone() }),
@@ -669,7 +710,7 @@ fn collect_idents(v: &serde_json::Value, out: &mut BTreeSet<String>) {
 
 /// Everything a feature's result depends on besides the previous state.
 fn fingerprint(f: &Feature, doc: &DocData, vals: &Values) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = crate::disk_cache::StableHasher::default();
     let mut deps = vec![serde_json::to_value(f).unwrap_or_default()];
     let sketch = match &f.kind {
         FeatureKind::Extrude { sketch, .. }
@@ -701,13 +742,13 @@ fn fingerprint(f: &Feature, doc: &DocData, vals: &Values) -> u64 {
     }
     let mut idents = BTreeSet::new();
     for d in &deps {
-        d.to_string().hash(&mut h);
+        h.write_str(&d.to_string());
         collect_idents(d, &mut idents);
     }
     for id in idents {
         if let Some(v) = vals.get(&id) {
-            id.hash(&mut h);
-            v.to_bits().hash(&mut h);
+            h.write_str(&id);
+            h.write_u64(v.to_bits());
         }
     }
     h.finish()
@@ -733,9 +774,9 @@ impl Regenerator {
         };
         // Fit resolution depends on the profile's numbers: key every state on them.
         let mut key = {
-            let mut h = DefaultHasher::new();
-            0x6361_7365_776f_726bu64.hash(&mut h); // "easycad"
-            serde_json::to_string(&(&profile.fits, &profile.hole_comp, profile.xy_comp)).unwrap_or_default().hash(&mut h);
+            let mut h = crate::disk_cache::StableHasher::default();
+            h.write_u64(0x6361_7365_776f_726bu64); // "easycad"
+            h.write_str(&serde_json::to_string(&(&profile.fits, &profile.hole_comp, profile.xy_comp)).unwrap_or_default());
             h.finish()
         };
         let mut state: Arc<ModelState> = Arc::new(ModelState::default());
@@ -746,15 +787,21 @@ impl Regenerator {
         let (mut t_key, mut t_prov) = (0.0, 0.0);
         for f in &doc.features[..live] {
             let tk = std::time::Instant::now();
-            let mut h = DefaultHasher::new();
-            key.hash(&mut h);
-            fingerprint(f, doc, &vals).hash(&mut h);
+            let mut h = crate::disk_cache::StableHasher::default();
+            h.write_u64(key);
+            h.write_u64(fingerprint(f, doc, &vals));
             t_key += tk.elapsed().as_secs_f64() * 1000.0;
-            param_err.hash(&mut h);
+            if let Some(pe) = &param_err {
+                h.write_str(pe);
+            }
             if let FeatureKind::ContextRef { source, root, .. } = &f.kind {
                 let k = crate::assembly::ctx_key(*root, source);
-                self.context_keys.get(&k).hash(&mut h);
-                self.context_errors.get(&k).hash(&mut h);
+                if let Some(&ck) = self.context_keys.get(&k) {
+                    h.write_u64(ck);
+                }
+                if let Some(ce) = self.context_errors.get(&k) {
+                    h.write_str(ce);
+                }
             }
             key = h.finish();
             if let Some(hit) = self.cache.get(&key).cloned() {
@@ -825,6 +872,13 @@ impl Regenerator {
                     }
                 }
             };
+            for b in &next.bodies {
+                let mut bh = crate::disk_cache::StableHasher::default();
+                bh.write_u64(key);
+                bh.write_u64(b.id.feature.0 as u64);
+                bh.write_u64(b.id.index as u64);
+                b.geom.set_mesh_cache_key(bh.finish());
+            }
             let mut report = report;
             report.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let step: Step = Arc::new((next, report));
@@ -2085,8 +2139,15 @@ impl Ctx<'_> {
         if let Some(s) = self.regen.imports.get(blob) {
             return Ok(s.clone());
         }
+        if let Some(cached) = crate::disk_cache::load_step_plain(blob) {
+            let s = Arc::new(cached);
+            self.regen.imports.insert(blob.to_string(), s.clone());
+            return Ok(s);
+        }
         let data = self.blobs.get(blob).ok_or_else(|| Fail::msg(format!("blob {blob} is missing")))?;
-        let s = Arc::new(Shape::read_step_str(&String::from_utf8_lossy(&data))?);
+        let shape = Shape::read_step_str(&String::from_utf8_lossy(&data))?;
+        crate::disk_cache::save_step_plain(blob, &shape);
+        let s = Arc::new(shape);
         self.regen.imports.insert(blob.to_string(), s.clone());
         Ok(s)
     }
@@ -2095,8 +2156,15 @@ impl Ctx<'_> {
         if let Some(s) = self.regen.xcaf.get(blob) {
             return Ok(s.clone());
         }
+        if let Some(cached) = crate::disk_cache::load_step_xcaf(blob) {
+            let s = Arc::new(cached);
+            self.regen.xcaf.insert(blob.to_string(), s.clone());
+            return Ok(s);
+        }
         let data = self.blobs.get(blob).ok_or_else(|| Fail::msg(format!("blob {blob} is missing")))?;
-        let s = Arc::new(Shape::read_step_styled(&String::from_utf8_lossy(&data))?);
+        let styled = Shape::read_step_styled(&String::from_utf8_lossy(&data))?;
+        crate::disk_cache::save_step_xcaf(blob, &styled);
+        let s = Arc::new(styled);
         self.regen.xcaf.insert(blob.to_string(), s.clone());
         Ok(s)
     }
