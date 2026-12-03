@@ -647,8 +647,14 @@ fn build_frame(
         if !app.body_visible(b.body.id) {
             continue;
         }
+        let mut color = body_color(b.body.reference, b.body.part.is_some());
+        let alpha = app.opacity.get(&b.body.id).copied().unwrap_or(1.0);
+        let offset = match explode {
+            Some((id, off)) if id == b.body.id => off,
+            _ => Vec3::ZERO,
+        };
+        let model_mat = glam::Mat4::from_translation(offset) * to_mat4(app.tween_body(b.body.id));
         if let Some(m) = &b.mesh {
-            let mut color = body_color(b.body.reference, b.body.part.is_some());
             let mut colors = b.colors.clone();
             if let Some((up, crit)) = heat.filter(|_| !b.body.reference) {
                 colors = Some(app.overhang.colors(m, up, crit));
@@ -659,31 +665,28 @@ fn build_frame(
                 // uncoloured reference keeps the translucent reference green
                 color = [1.0, 1.0, 1.0, 1.0];
             }
-            let alpha = app.opacity.get(&b.body.id).copied().unwrap_or(1.0);
             color[3] *= alpha;
-            let offset = match explode {
-                Some((id, off)) if id == b.body.id => off,
-                _ => Vec3::ZERO,
-            };
             bodies.push(DrawBody {
                 mesh: m.clone(),
                 color,
                 translucent: (b.body.reference && color[3] < 1.0) || alpha < 0.99,
                 colors,
-                model: glam::Mat4::from_translation(offset) * to_mat4(app.tween_body(b.body.id)), top: false,
+                model: model_mat,
+                top: false,
                 edges_only: false,
             });
-            if let Some(whole) = shown.cut_away.get(&b.body.id) {
-                bodies.push(DrawBody {
-                    mesh: whole.clone(),
-                    color,
-                    translucent: false,
-                    colors: None,
-                    model: glam::Mat4::from_translation(offset) * to_mat4(app.tween_body(b.body.id)),
-                    top: false,
-                    edges_only: true,
-                });
-            }
+        }
+        // Draw the cut-away wireframe even when the body is 100% on the cut-away side (`b.mesh` is None).
+        if let Some(whole) = shown.cut_away.get(&b.body.id) {
+            bodies.push(DrawBody {
+                mesh: whole.clone(),
+                color,
+                translucent: false,
+                colors: None,
+                model: model_mat,
+                top: false,
+                edges_only: true,
+            });
         }
     }
     // interference overlap solids (world -> view frame)
@@ -717,9 +720,13 @@ fn build_frame(
         if !app.body_visible(c.key) {
             continue;
         }
-        let Some(m) = &c.mb.mesh else { continue };
         let b = &c.mb.body;
         let mut color = body_color(b.reference, b.part.is_some());
+        let model = to_mat4(app.tween_occurrence(&c.path) * crate::ui_assembly::display_xf(app, c));
+        if let Some(whole) = shown.cut_away.get(&c.key) {
+            bodies.push(DrawBody { mesh: whole.clone(), color, translucent: false, colors: None, model, top: false, edges_only: true });
+        }
+        let Some(m) = &c.mb.mesh else { continue };
         let mut colors = c.mb.colors.clone();
         if let Some((up, crit)) = heat.filter(|_| !b.reference) {
             // the build direction in this instance's mesh frame
@@ -735,10 +742,6 @@ fn build_frame(
             color[3] = if b.reference { 0.12 } else { 0.3 };
         }
         let tinted = color[3] < 1.0 && !b.reference && !dim;
-        let model = to_mat4(app.tween_occurrence(&c.path) * crate::ui_assembly::display_xf(app, c));
-        if let Some(whole) = shown.cut_away.get(&c.key) {
-            bodies.push(DrawBody { mesh: whole.clone(), color, translucent: false, colors: None, model, top: false, edges_only: true });
-        }
         bodies.push(DrawBody {
             mesh: m.clone(),
             color,
