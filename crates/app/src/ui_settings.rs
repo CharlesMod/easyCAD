@@ -68,6 +68,11 @@ fn settings_window(app: &mut EasyCadApp, ui: &mut Ui) {
             ui.add_space(6.0);
             theme::section_label(ui, "Display");
             ui.horizontal(|ui| {
+                ui.label("Camera");
+                ui.radio_value(&mut s.ortho, true, "Orthographic");
+                ui.radio_value(&mut s.ortho, false, "Perspective");
+            });
+            ui.horizontal(|ui| {
                 ui.label("Units");
                 ui.radio_value(&mut inch, false, "mm");
                 ui.radio_value(&mut inch, true, "inch");
@@ -150,9 +155,13 @@ fn settings_window(app: &mut EasyCadApp, ui: &mut Ui) {
         || s.autosave_min != app.settings.autosave_min
         || s.auto_reload != app.settings.auto_reload
         || s.inch != app.settings.inch
+        || s.ortho != app.settings.ortho
         || s.mcp != app.settings.mcp
     {
         let remesh = s.mesh != app.settings.mesh;
+        if s.ortho != app.settings.ortho {
+            app.camera.ortho = s.ortho;
+        }
         app.settings = s;
         app.settings.save();
         if remesh {

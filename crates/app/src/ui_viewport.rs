@@ -1391,7 +1391,13 @@ fn cube(app: &mut EasyCadApp, ui: &mut Ui, rect: Rect, right_offset: f32) {
             app.toast("Home view saved");
         }
         Some(CubeAction::ResetHome) => app.camera.reset_home(),
-        Some(CubeAction::SetOrtho(o)) => app.camera.ortho = o,
+        Some(CubeAction::SetOrtho(o)) => {
+            app.camera.ortho = o;
+            if app.settings.ortho != o {
+                app.settings.ortho = o;
+                app.settings.save();
+            }
+        }
         Some(CubeAction::SetFitOnChange(f)) => app.camera.fit_on_change = f,
         Some(CubeAction::SetStepFrame(f)) => app.camera.step_frame = f,
         None => {}

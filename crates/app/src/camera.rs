@@ -133,7 +133,7 @@ impl Default for Camera {
             distance: 300.0,
             rot: iso_rot(),
             fov_y: 30f32.to_radians(),
-            ortho: false,
+            ortho: true,
             scene_center: Vec3::ZERO,
             scene_radius: 100.0,
             clip_box: None,
@@ -555,6 +555,7 @@ mod tests {
     #[test]
     fn clip_near_stays_positive_with_eye_inside_the_box() {
         let mut c = cam();
+        c.ortho = false;
         c.distance = 1.0;
         c.clip_box = Some((Vec3::splat(-500.0), Vec3::splat(500.0)));
         let (near, far) = c.clip_range();

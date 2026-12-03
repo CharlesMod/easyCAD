@@ -17,6 +17,9 @@ pub struct Settings {
     /// Display lengths in inches.
     #[serde(default)]
     pub inch: bool,
+    /// Use orthographic camera projection (false = perspective).
+    #[serde(default = "yes")]
+    pub ortho: bool,
     /// Folder of the last file chosen in a file dialog.
     #[serde(default)]
     pub last_dir: Option<std::path::PathBuf>,

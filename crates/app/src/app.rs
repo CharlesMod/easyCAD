@@ -226,6 +226,10 @@ impl EasyCadApp {
 
     pub fn with_parts(doc: Document, worker: Worker, gpu: bool) -> Self {
         let rev = doc.data.revision;
+        let settings = crate::settings::Settings::load();
+        let hist_view = crate::history_tree::HistView::from_settings(&settings);
+        let mut camera = Camera::default();
+        camera.ortho = settings.ortho;
         EasyCadApp {
             doc,
             path: None,
@@ -235,7 +239,7 @@ impl EasyCadApp {
             preview: None,
             preview_dirty: None,
             model_dirty: true,
-            camera: Camera::default(),
+            camera,
             display: DisplayMode::ShadedEdges,
             filter: Filter::default(),
             selection: Vec::new(),
@@ -277,7 +281,7 @@ impl EasyCadApp {
             hist_rects: Vec::new(),
             hist_peek: None,
             hist_row_rects: Vec::new(),
-            hist_view: crate::history_tree::HistView::from_settings(&crate::settings::Settings::load()),
+            hist_view,
             hist_diff: None,
             delete_ask: None,
             plane_pick: None,
@@ -287,7 +291,7 @@ impl EasyCadApp {
             sketch_body: None,
             path_prompt: None,
             wizard: None,
-            settings: crate::settings::Settings::load(),
+            settings,
             show_settings: false,
             show_keys: false,
             autosave: crate::recovery::Autosaver::default(),
