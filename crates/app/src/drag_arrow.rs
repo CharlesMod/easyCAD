@@ -211,7 +211,22 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (a + ab * t).distance(p)
 }
 
-const LEN: f32 = 54.0;
+const LEN: f32 = 64.0;
+
+fn arrow_accent(app: &EasyCadApp, value: f64) -> (Color32, Option<&'static str>) {
+    if let Some(d) = &app.dialog {
+        if let Body::Extrude(e) = &d.body {
+            let op = e.live_op(Some(value));
+            return match op {
+                crate::dialogs::Op::Cut => (theme::RED, Some("Cut")),
+                crate::dialogs::Op::Join => (theme::ACCENT, Some("Join")),
+                crate::dialogs::Op::NewBody => (theme::ACCENT, Some("New")),
+                crate::dialogs::Op::Intersect => (theme::ORANGE, Some("Intersect")),
+            };
+        }
+    }
+    (theme::ACCENT, None)
+}
 
 /// Draw the arrow and run its drag. True while it owns the pointer.
 pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -> bool {
@@ -233,9 +248,10 @@ pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -
     if sd.length() < 4.0 {
         sd = vec2(0.0, -1.0);
     }
-    let tip = tail + sd.normalized() * LEN;
+    let dir2 = sd.normalized();
+    let tip = tail + dir2 * LEN;
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    let near = pointer.is_some_and(|p| rect.contains(p) && (seg_dist(p, tail, tip) < 8.0 || p.distance(tip) < 10.0));
+    let near = pointer.is_some_and(|p| rect.contains(p) && (seg_dist(p, tail, tip) < 12.0 || p.distance(tip) < 16.0));
     let hot = live.is_some() || (near && resp.hovered());
     let painter = ui.painter_at(rect);
 
@@ -249,6 +265,7 @@ pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -
         }
     }
     let mut owns = hot;
+    let mut active_val = value;
     if let Some(mut g) = app.arrow_drag.clone() {
         owns = true;
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -277,15 +294,9 @@ pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -
                     app.dragging = true;
                     app.request_preview();
                 }
+                active_val = g.value;
                 app.arrow_drag = Some(g.clone());
             }
-            painter.text(
-                p + vec2(16.0, -10.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("{} mm", value_text(g.value)),
-                theme::mono(12.0),
-                theme::TEXT_STRONG,
-            );
         }
         if resp.drag_stopped() || !down {
             app.arrow_drag = None;
@@ -297,19 +308,60 @@ pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -
         }
     } else if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        if let Some(p) = pointer {
-            painter.text(
-                p + vec2(14.0, 18.0),
-                egui::Align2::LEFT_TOP,
-                "Drag: 1 mm, Shift: 10 mm, Ctrl: 0.1 mm",
-                theme::prop(11.0),
-                theme::TEXT_DIM,
-            );
+    }
+
+    let (base_col, op_tag) = arrow_accent(app, active_val);
+    let col: Color32 = if hot { base_col } else { base_col.gamma_multiply(0.85) };
+
+    // Subtle guide stem from sketch base to arrow tail
+    if let Some(base_s) = proj(spec.base) {
+        if base_s.distance(tail) > 4.0 {
+            painter.line_segment([base_s, tail], Stroke::new(1.5, col.gamma_multiply(0.35)));
+            painter.circle_filled(base_s, 3.0, col.gamma_multiply(0.5));
         }
     }
-    let col: Color32 = if hot { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.75) };
-    painter.arrow(tail, tip - tail, Stroke::new(if hot { 4.0 } else { 2.6 }, col));
-    painter.circle(tail, 4.5, theme::CARD, Stroke::new(1.5, col));
+
+    // Shaft + solid triangle arrowhead
+    let perp = vec2(-dir2.y, dir2.x);
+    let head_len = if hot { 14.0 } else { 11.5 };
+    let head_half = if hot { 6.5 } else { 5.2 };
+    let neck = tip - dir2 * head_len;
+    if hot {
+        // Soft outer halo when hovered/dragging
+        painter.line_segment([tail, neck], Stroke::new(7.0, col.gamma_multiply(0.22)));
+    }
+    painter.line_segment([tail, neck], Stroke::new(if hot { 3.6 } else { 2.6 }, col));
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, neck + perp * head_half, neck - perp * head_half],
+        col,
+        Stroke::NONE,
+    ));
+    painter.circle(tail, if hot { 5.2 } else { 4.2 }, theme::CARD, Stroke::new(1.8, col));
+
+    // Crisp floating distance pill beside the tip (always visible on hover/drag)
+    if hot {
+        let badge = match op_tag {
+            Some(tag) => format!("{} mm · {tag}", value_text(active_val)),
+            None => format!("{} mm", value_text(active_val)),
+        };
+        let galley = painter.layout_no_wrap(badge, theme::mono(12.0), theme::TEXT_STRONG);
+        let pad = vec2(8.0, 4.0);
+        let bpos = tip + vec2(14.0, -galley.size().y * 0.5 - pad.y);
+        let brect = Rect::from_min_size(bpos, galley.size() + pad * 2.0);
+        painter.rect(brect, 6.0, theme::CARD.gamma_multiply(0.95), Stroke::new(1.0, col), egui::StrokeKind::Outside);
+        painter.galley(bpos + pad, galley, theme::TEXT_STRONG);
+        if live.is_none() {
+            if let Some(p) = pointer {
+                painter.text(
+                    p + vec2(14.0, 20.0),
+                    egui::Align2::LEFT_TOP,
+                    "Drag: 1 mm · Shift: 10 mm · Ctrl: 0.1 mm",
+                    theme::prop(11.0),
+                    theme::TEXT_DIM,
+                );
+            }
+        }
+    }
     let _ = (Vec3::ZERO, Rect::NOTHING);
     owns
 }

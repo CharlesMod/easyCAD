@@ -234,12 +234,15 @@ pub struct SketchSession {
     pub mv: Option<crate::sketch_move::MoveState>,
     pub cursor: DVec2,
     pub projected: Vec<Vec<DVec2>>,
+    /// Per-edge 2D bounding box parallel to `projected`, for fast hit-testing and viewport culling.
+    pub projected_bbox: Vec<(DVec2, DVec2)>,
     /// The model edge each projected polyline comes from (exact projection), with
     /// its 3D samples (`Some(body)` for an active body that stays linked on regen,
     /// `None` for a context body in another assembly occurrence).
     pub projected_src: Vec<Option<(Option<easycad_model::feature::BodyId>, easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)>>,
-    /// The model faces seen in the sketch plane (empty in slice mode).
+    /// The model faces seen in the sketch plane (empty in slice mode; built lazily when Project tool is active).
     pub projected_faces: Vec<ProjFace>,
+    pub projected_faces_ready: bool,
     /// "Slice body at sketch plane": cut faces (triangles) and their outlines, in
     /// sketch coordinates; `projected` then holds the kept half's edges only.
     pub slice_caps: Vec<[DVec2; 3]>,
@@ -305,8 +308,10 @@ impl SketchSession {
             mv: None,
             cursor: DVec2::ZERO,
             projected: Vec::new(),
+            projected_bbox: Vec::new(),
             projected_src: Vec::new(),
             projected_faces: Vec::new(),
+            projected_faces_ready: false,
             project_hover_face: None,
             slice_caps: Vec::new(),
             slice_outline: Vec::new(),
@@ -715,9 +720,14 @@ impl SketchSession {
     /// Index of the projectable model edge under sketch-space point `q`.
     pub fn project_hit(&self, q: DVec2) -> Option<usize> {
         let tol = 6.0 / self.scale as f64;
-        self.projected
-            .iter()
-            .position(|pl| pl.windows(2).any(|w| seg_dist(q, w[0], w[1]) < tol))
+        self.projected.iter().enumerate().find_map(|(i, pl)| {
+            if let Some(&(lo, hi)) = self.projected_bbox.get(i) {
+                if q.x < lo.x - tol || q.x > hi.x + tol || q.y < lo.y - tol || q.y > hi.y + tol {
+                    return None;
+                }
+            }
+            pl.windows(2).any(|w| seg_dist(q, w[0], w[1]) < tol).then_some(i)
+        })
     }
 
     /// The model face under `q` (nearest to the viewer when faces overlap); callers
@@ -725,6 +735,11 @@ impl SketchSession {
     pub fn project_face_hit(&self, q: DVec2) -> Option<usize> {
         let mut best: Option<(usize, f64)> = None;
         for (i, f) in self.projected_faces.iter().enumerate() {
+            if f.bbox.0.x <= f.bbox.1.x
+                && (q.x < f.bbox.0.x || q.x > f.bbox.1.x || q.y < f.bbox.0.y || q.y > f.bbox.1.y)
+            {
+                continue;
+            }
             for t in &f.tris {
                 if in_tri(q, t.0) && best.is_none_or(|(_, d)| t.1 > d) {
                     best = Some((i, t.1));
@@ -1985,20 +2000,30 @@ pub fn screen(app: &mut EasyCadApp, ui: &mut Ui) {
         if let Some(m) = &model {
             if s.slice {
                 let (proj, caps, outline) = slice_model(m, &s.sketch.plane);
+                s.projected_bbox = proj.iter().map(|pl| polyline_bbox(pl)).collect();
                 s.projected_faces.clear();
+                s.projected_faces_ready = true;
                 s.projected_src = vec![None; proj.len()];
                 s.projected = proj;
                 s.slice_caps = caps;
                 s.slice_outline = outline;
             } else {
-                let (proj, src) = project_edges(m, &s.sketch.plane);
-                s.projected_faces = project_faces(m, &s.sketch.plane, &proj);
+                let (proj, src, bboxes) = project_edges(m, &s.sketch.plane);
+                s.projected_faces.clear();
+                s.projected_faces_ready = false;
                 s.projected = proj;
+                s.projected_bbox = bboxes;
                 s.projected_src = src;
                 s.slice_caps.clear();
                 s.slice_outline.clear();
             }
             s.projected_slice = Some(s.slice);
+        }
+    }
+    if s.tool == Tool::Project && !s.projected_faces_ready && !s.slice {
+        if let Some(m) = &model {
+            s.projected_faces = project_faces(m, &s.sketch.plane, &s.projected);
+            s.projected_faces_ready = true;
         }
     }
     let mut finish = false;
@@ -2152,10 +2177,20 @@ fn transform_edge_info(e: &easycad_model::occt::EdgeInfo, xf: glam::DAffine3) ->
     out
 }
 
+fn polyline_bbox(pl: &[DVec2]) -> (DVec2, DVec2) {
+    let mut lo = DVec2::splat(f64::MAX);
+    let mut hi = DVec2::splat(f64::MIN);
+    for &p in pl {
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    (lo, hi)
+}
+
 /// Model edges seen in the sketch plane (mesh polylines for display) with the edge
 /// each comes from, for exact projection (includes assembly context bodies).
-fn project_edges(m: &crate::worker::Output, plane: &Plane) -> Projected {
-    let (mut v, mut src) = (Vec::new(), Vec::new());
+fn project_edges(m: &crate::worker::Output, plane: &Plane) -> (Vec<Vec<DVec2>>, Vec<Option<(Option<easycad_model::feature::BodyId>, easycad_model::occt::EdgeInfo, Vec<glam::DVec3>)>>, Vec<(DVec2, DVec2)>) {
+    let (mut v, mut src, mut bboxes) = (Vec::new(), Vec::new(), Vec::new());
     for b in &m.bodies {
         if let Some(mesh) = &b.mesh {
             for e in &mesh.edges {
@@ -2164,7 +2199,9 @@ fn project_edges(m: &crate::worker::Output, plane: &Plane) -> Projected {
                     .iter()
                     .map(|p| glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64))
                     .collect();
-                v.push(p3.iter().map(|p| plane.to_local(*p)).collect());
+                let p2: Vec<DVec2> = p3.iter().map(|p| plane.to_local(*p)).collect();
+                bboxes.push(polyline_bbox(&p2));
+                v.push(p2);
                 src.push(b.edges.get(e.edge as usize).cloned().map(|info| (Some(b.body.id), info, p3)));
             }
         }
@@ -2178,7 +2215,9 @@ fn project_edges(m: &crate::worker::Output, plane: &Plane) -> Projected {
                     .iter()
                     .map(|p| xf.transform_point3(glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)))
                     .collect();
-                v.push(p3.iter().map(|p| plane.to_local(*p)).collect());
+                let p2: Vec<DVec2> = p3.iter().map(|p| plane.to_local(*p)).collect();
+                bboxes.push(polyline_bbox(&p2));
+                v.push(p2);
                 src.push(
                     c.mb.edges
                         .get(e.edge as usize)
@@ -2187,16 +2226,27 @@ fn project_edges(m: &crate::worker::Output, plane: &Plane) -> Projected {
             }
         }
     }
-    (v, src)
+    (v, src, bboxes)
 }
 
 /// A model face seen in the sketch plane: its boundary edges (indices into
 /// `SketchSession::projected`) and its triangles with a depth along the plane
 /// normal (larger = nearer the viewer), for the hover tint and picking.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ProjFace {
     pub edges: Vec<usize>,
     pub tris: Vec<([DVec2; 3], f64)>,
+    pub bbox: (DVec2, DVec2),
+}
+
+impl Default for ProjFace {
+    fn default() -> Self {
+        Self {
+            edges: Vec::new(),
+            tris: Vec::new(),
+            bbox: (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)),
+        }
+    }
 }
 
 fn in_tri(q: DVec2, t: [DVec2; 3]) -> bool {
@@ -2225,17 +2275,29 @@ fn project_faces(m: &crate::worker::Output, plane: &Plane, proj: &[Vec<DVec2>]) 
                 continue;
             }
             let depth = ((p3[0] + p3[1] + p3[2]) / 3.0 - plane.origin).dot(plane.normal);
-            faces.entry(fid).or_default().tris.push((t, depth));
+            let entry = faces.entry(fid).or_default();
+            for p in &t {
+                entry.bbox.0 = entry.bbox.0.min(*p);
+                entry.bbox.1 = entry.bbox.1.max(*p);
+            }
+            entry.tris.push((t, depth));
         }
-        for (fid, mut f) in faces {
-            for (k, e) in mesh.edges.iter().enumerate() {
-                let on_face = b.edges.get(e.edge as usize).is_some_and(|i| i.faces.contains(&fid));
-                let pl = &proj[base + k];
-                let len: f64 = pl.windows(2).map(|w| w[0].distance(w[1])).sum();
-                if on_face && len > 1e-6 {
+        // O(E): assign each non-degenerate edge directly to the faces it borders
+        // instead of scanning all edges for every face.
+        for (k, e) in mesh.edges.iter().enumerate() {
+            let Some(info) = b.edges.get(e.edge as usize) else { continue };
+            let pl = &proj[base + k];
+            let len: f64 = pl.windows(2).map(|w| w[0].distance(w[1])).sum();
+            if len <= 1e-6 {
+                continue;
+            }
+            for &fid in &info.faces {
+                if let Some(f) = faces.get_mut(&fid) {
                     f.edges.push(base + k);
                 }
             }
+        }
+        for (_, f) in faces {
             if !f.edges.is_empty() {
                 out.push(f);
             }
@@ -3559,10 +3621,27 @@ fn draw(s: &SketchSession, ui: &Ui, rect: Rect, p: &egui::Painter) {
         }
         _ => Vec::new(),
     };
+    let face_edges: HashSet<usize> = face_edges.into_iter().collect();
+    let c0 = s.to_sketch(rect, rect.min);
+    let c1 = s.to_sketch(rect, rect.max);
+    let vis_min = c0.min(c1);
+    let vis_max = c0.max(c1);
+    let min_px = 0.75 / s.scale.max(1e-3) as f64;
     let hov_dim = |i: usize| s.edge_projected(i);
     for (i, pl) in s.projected.iter().enumerate() {
+        let is_hot = s.tool == Tool::Project && (s.project_hover == Some(i) || face_edges.contains(&i));
+        if !is_hot {
+            if let Some(&(lo, hi)) = s.projected_bbox.get(i) {
+                if hi.x < vis_min.x || lo.x > vis_max.x || hi.y < vis_min.y || lo.y > vis_max.y {
+                    continue;
+                }
+                if (hi.x - lo.x).max(hi.y - lo.y) < min_px {
+                    continue;
+                }
+            }
+        }
         let pts: Vec<Pos2> = pl.iter().map(|q| to(*q)).collect();
-        if s.tool == Tool::Project && (s.project_hover == Some(i) || face_edges.contains(&i)) {
+        if is_hot {
             let col = if hov_dim(i) { Color32::from_rgb(150, 156, 165) } else { theme::ORANGE };
             p.add(egui::Shape::line(pts, Stroke::new(2.4, col)));
         } else {
@@ -4588,7 +4667,7 @@ mod tests {
         s.projected = (0..4).map(|i| vec![c[i], c[(i + 1) % 4]]).collect();
         s.projected.push(vec![DVec2::new(3.0, 0.0), DVec2::new(4.0, 0.0)]);
         s.projected_src = vec![None; 5];
-        s.projected_faces = vec![ProjFace { edges: vec![0, 1, 2, 3], tris: vec![([c[0], c[1], c[2]], 0.0), ([c[0], c[2], c[3]], 0.0)] }];
+        s.projected_faces = vec![ProjFace { edges: vec![0, 1, 2, 3], tris: vec![([c[0], c[1], c[2]], 0.0), ([c[0], c[2], c[3]], 0.0)], ..Default::default() }];
         s
     }
 

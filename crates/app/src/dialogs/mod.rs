@@ -569,7 +569,7 @@ fn region_sel(p: &ProfileSel) -> Result<ProfileSel, String> {
     }
 }
 
-/// "N regions selected" with All / Clear buttons; clicks in the viewport toggle regions
+/// "N / M regions" with All / Clear buttons; clicks in the viewport toggle regions
 /// (see `region_pick`).
 fn region_row(ui: &mut egui::Ui, sketch: Option<SketchId>, sel: &mut ProfileSel, cx: &DialogCx) -> bool {
     let Some(sk) = sketch.and_then(|id| cx.data.sketch(id)) else { return false };
@@ -577,18 +577,23 @@ fn region_row(ui: &mut egui::Ui, sketch: Option<SketchId>, sel: &mut ProfileSel,
     let n = easycad_model::regions::selected_regions(sel, sk, &regions).len();
     let mut ch = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Regions").size(12.0).color(theme::TEXT_DIM));
-        ui.label(RichText::new(format!("{n} region{} selected (of {})", if n == 1 { "" } else { "s" }, regions.len())).size(12.0));
-        if ui.small_button("All").clicked() {
-            *sel = ProfileSel::All;
-            ch = true;
-        }
-        if ui.small_button("Clear").clicked() {
-            *sel = ProfileSel::Containing(Vec::new());
-            ch = true;
-        }
+        ui.label(RichText::new("Profiles").size(12.0).color(theme::TEXT_DIM));
+        let col = if n == 0 { theme::ORANGE } else { theme::TEXT };
+        ui.label(RichText::new(format!("{n} / {} region{}", regions.len(), if regions.len() == 1 { "" } else { "s" })).size(12.0).color(col));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Clear").on_hover_text("Deselect all regions").clicked() {
+                *sel = ProfileSel::Containing(Vec::new());
+                ch = true;
+            }
+            if ui.small_button("All").on_hover_text("Select all closed regions").clicked() {
+                *sel = ProfileSel::All;
+                ch = true;
+            }
+        });
     });
-    ui.label(RichText::new("Click regions of the sketch in the view to add or remove them.").size(11.0).color(theme::TEXT_MUTED));
+    if n == 0 {
+        ui.label(RichText::new("Click closed regions in the viewport, or press All.").size(11.0).color(theme::ORANGE_SOFT));
+    }
     ch
 }
 
@@ -1603,35 +1608,71 @@ impl Dialog {
                     ch |= region_row(ui, e.sketch, &mut e.profiles, cx);
                 }
                 ch |= e.distance.row(ui, id.with("d"), "Distance", env);
-                let live = e.live_op(crate::widgets::eval(&e.distance.text, &crate::adapters::values(cx.data)).ok());
-                if e.face.is_none() { ui.horizontal(|ui| {
-                    ui.label(RichText::new("Direction").size(12.0).color(theme::TEXT_DIM));
-                    for (label, sym, rev) in [
-                        ("One side", false, false),
-                        ("Symmetric", true, false),
-                        ("Flip", false, true),
-                    ] {
-                        if widgets::pill(ui, label, e.symmetric == sym && e.reverse == rev)
+                let dist_val = crate::widgets::eval(&e.distance.text, &crate::adapters::values(cx.data)).ok();
+                let live = e.live_op(dist_val);
+                // Quick distance nudges & direction toggle
+                ui.horizontal(|ui| {
+                    let step = if ui.input(|i| i.modifiers.shift) { 5.0 } else { 1.0 };
+                    ui.label(RichText::new("Nudge").size(11.0).color(theme::TEXT_MUTED));
+                    for (lbl, delta) in [("−", -step), ("+", step)] {
+                        if ui
+                            .small_button(lbl)
+                            .on_hover_text("Adjust distance by 1 mm (Shift: 5 mm)")
                             .clicked()
                         {
-                            e.symmetric = sym;
-                            e.reverse = rev;
+                            let next = dist_val.unwrap_or(0.0) + delta;
+                            e.distance.text = fmt(next);
                             ch = true;
                         }
                     }
-                }); 
-                ch |= e.draft.row(ui, id.with("dr"), "Taper angle", env); }
+                    if e.face.is_none() && !e.symmetric {
+                        if ui
+                            .small_button("⇄ Flip")
+                            .on_hover_text("Flip extrude direction")
+                            .clicked()
+                        {
+                            e.reverse = !e.reverse;
+                            ch = true;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("Drag arrow in view").size(10.5).color(theme::TEXT_MUTED));
+                    });
+                });
+                if e.face.is_none() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Direction").size(12.0).color(theme::TEXT_DIM));
+                        for (label, sym, rev) in [
+                            ("One side", false, false),
+                            ("Symmetric", true, false),
+                            ("Flip", false, true),
+                        ] {
+                            if widgets::pill(ui, label, e.symmetric == sym && e.reverse == rev)
+                                .clicked()
+                            {
+                                e.symmetric = sym;
+                                e.reverse = rev;
+                                ch = true;
+                            }
+                        }
+                    });
+                    ch |= e.draft.row(ui, id.with("dr"), "Taper angle", env);
+                }
                 let mut shown = live;
-                if op_row(ui, &mut shown) {
+                if op_row_extrude(ui, &mut shown, &mut e.auto, !solids.is_empty()) {
                     e.op = shown;
-                    e.auto = false;
                     ch = true;
                 }
-                if e.auto {
-                    ui.label(RichText::new("Auto: drag out to Join, in to Cut").size(11.0).color(theme::TEXT_DIM));
-                }
                 if live != Op::NewBody {
-                    ch |= body_combo(ui, id.with("t"), &mut e.target, &solids, "last solid");
+                    if solids.is_empty() {
+                        ui.label(
+                            RichText::new("No editable solid body yet — pick New body, or explode a reference STEP in References.")
+                                .size(11.0)
+                                .color(theme::ORANGE_SOFT),
+                        );
+                    } else {
+                        ch |= body_combo(ui, id.with("t"), &mut e.target, &solids, "last solid");
+                    }
                 }
             }
             Body::Revolve(r) => {
@@ -1893,6 +1934,63 @@ fn boss_points_from_selection(m: Option<&Output>, sel: &[PickKey]) -> String {
         }
     }
     v.join("; ")
+}
+
+fn op_row_extrude(ui: &mut Ui, op: &mut Op, auto: &mut bool, has_solids: bool) -> bool {
+    let mut ch = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Operation").size(12.0).color(theme::TEXT_DIM));
+        for (o, n) in [
+            (Op::NewBody, "New"),
+            (Op::Join, "Join"),
+            (Op::Cut, "Cut"),
+            (Op::Intersect, "Intersect"),
+        ] {
+            let active = *op == o;
+            let fill = if active && o == Op::Cut {
+                theme::RED.gamma_multiply(0.28)
+            } else if active {
+                theme::ACCENT.gamma_multiply(0.24)
+            } else {
+                theme::INPUT
+            };
+            let stroke = if active && o == Op::Cut {
+                egui::Stroke::new(1.0, theme::RED)
+            } else if active {
+                egui::Stroke::new(1.0, theme::ACCENT)
+            } else {
+                egui::Stroke::new(1.0, theme::BORDER_CARD)
+            };
+            let txt_col = if active && o == Op::Cut {
+                theme::RED
+            } else if active {
+                theme::TEXT_STRONG
+            } else if !has_solids && o != Op::NewBody {
+                theme::TEXT_MUTED
+            } else {
+                theme::TEXT_DIM
+            };
+            let btn = egui::Button::new(RichText::new(n).size(11.5).color(txt_col))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(6.0);
+            if ui.add(btn).clicked() {
+                *op = o;
+                *auto = false;
+                ch = true;
+            }
+        }
+        if has_solids {
+            if widgets::pill(ui, "Auto", *auto)
+                .on_hover_text("Drag out to Join, drag in to Cut")
+                .clicked()
+            {
+                *auto = !*auto;
+                ch = true;
+            }
+        }
+    });
+    ch
 }
 
 fn op_row(ui: &mut Ui, op: &mut Op) -> bool {
