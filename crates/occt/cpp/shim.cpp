@@ -576,7 +576,17 @@ std::unique_ptr<Shape> face_from_edges(const Frame &frame, rust::Slice<const Edg
   if (!mf.IsDone()) fail("cannot build face from outer loop");
   for (size_t i = 1; i < loops.size(); ++i) {
     TopoDS_Wire w = wireFrom(loops[i]);
-    mf.Add(TopoDS::Wire(w.Reversed()));
+    // Ensure each hole wire is oriented opposite the outer wire on `pln`,
+    // whether the caller passed it CCW (e.g. Edge::Circle) or CW (e.g. Profile.holes).
+    BRepBuilderAPI_MakeFace tmp(pln, w, Standard_True);
+    if (tmp.IsDone()) {
+      TopoDS_Face tf = tmp.Face();
+      TopoDS_Wire ow = BRepTools::OuterWire(tf);
+      if (tf.Orientation() == TopAbs_REVERSED) ow.Reverse();
+      mf.Add(TopoDS::Wire(ow.Reversed()));
+    } else {
+      mf.Add(TopoDS::Wire(w.Reversed()));
+    }
   }
   TopoDS_Face f = mf.Face();
   ShapeFix_Face sff(f);

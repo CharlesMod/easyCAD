@@ -492,3 +492,36 @@ fn min_distance_between_boxes_faces_and_edges() {
     assert!(a.min_distance(SubShape::Whole, &c, SubShape::Whole).unwrap().distance < 1e-9);
     assert!(a.min_distance(SubShape::Face(999), &b, SubShape::Whole).is_err());
 }
+
+#[test]
+fn face_two_arc_annulus_accepts_cw_and_ccw_holes() {
+    let pt = |r: f64, deg: f64| {
+        let a = deg.to_radians();
+        DVec3::new(r * a.cos(), r * a.sin(), 2.4638)
+    };
+    let frame = Frame {
+        origin: DVec3::new(0.0, 0.0, 2.4638),
+        x_dir: DVec3::X,
+        normal: DVec3::Z,
+    };
+    let (r_out, r_in) = (16.5623_f64, 14.5623_f64);
+    let expected_vol = std::f64::consts::PI * (r_out * r_out - r_in * r_in) * 10.0;
+    let outer = vec![
+        Edge::Arc3(pt(r_out, 45.0), pt(r_out, 210.0), pt(r_out, 15.0)),
+        Edge::Arc3(pt(r_out, 15.0), pt(r_out, 30.0), pt(r_out, 45.0)),
+    ];
+    let hole_cw = vec![
+        Edge::Arc3(pt(r_in, 45.0), pt(r_in, 30.0), pt(r_in, 15.0)),
+        Edge::Arc3(pt(r_in, 15.0), pt(r_in, 210.0), pt(r_in, 45.0)),
+    ];
+    let hole_ccw = vec![
+        Edge::Arc3(pt(r_in, 45.0), pt(r_in, 210.0), pt(r_in, 15.0)),
+        Edge::Arc3(pt(r_in, 15.0), pt(r_in, 30.0), pt(r_in, 45.0)),
+    ];
+    let hole_circle = vec![Edge::Circle { center: frame.origin, normal: frame.normal, radius: r_in }];
+    for hole in [hole_cw, hole_ccw, hole_circle] {
+        let f = Shape::face(&frame, &outer, &[hole]).unwrap();
+        let solid = f.extrude(DVec3::new(0.0, 0.0, 10.0)).unwrap();
+        assert!(close(solid.volume().unwrap(), expected_vol, 1e-2));
+    }
+}
