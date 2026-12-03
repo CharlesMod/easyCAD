@@ -176,10 +176,13 @@ pub mod bridge {
         fn make_cone(base: V3, dir: V3, r1: f64, r2: f64, h: f64) -> Result<UniquePtr<Shape>>;
 
         fn face_from_edges(frame: &Frame, edges: &[EdgeSpec]) -> Result<UniquePtr<Shape>>;
+        fn wire_from_edges(edges: &[EdgeSpec]) -> Result<UniquePtr<Shape>>;
         fn extrude(s: &Shape, v: V3) -> Result<UniquePtr<Shape>>;
         fn extrude_draft(s: &Shape, v: V3, angle_rad: f64, neutral: &Frame) -> Result<UniquePtr<Shape>>;
         fn taper_prism(s: &Shape, v: V3, inset: f64) -> Result<UniquePtr<Shape>>;
         fn revolve(s: &Shape, origin: V3, dir: V3, angle_rad: f64) -> Result<UniquePtr<Shape>>;
+        fn sweep(profile: &Shape, spine: &Shape) -> Result<UniquePtr<Shape>>;
+        fn loft(wires_compound: &Shape, ruled: bool) -> Result<UniquePtr<Shape>>;
 
         /// op: 0 fuse, 1 cut, 2 common.
         fn boolean(a: &Shape, b: &Shape, op: u32) -> Result<UniquePtr<Shape>>;
@@ -214,6 +217,7 @@ pub mod bridge {
         ) -> Result<UniquePtr<Shape>>;
 
         fn translate(s: &Shape, v: V3) -> Result<UniquePtr<Shape>>;
+        fn scale_shape(s: &Shape, center: V3, fx: f64, fy: f64, fz: f64) -> Result<UniquePtr<Shape>>;
         fn rotate(s: &Shape, origin: V3, dir: V3, angle_rad: f64) -> Result<UniquePtr<Shape>>;
         fn mirror(s: &Shape, origin: V3, normal: V3) -> Result<UniquePtr<Shape>>;
         /// Part of `s` on the positive (`above` = true) or negative side of a plane.

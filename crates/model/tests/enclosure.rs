@@ -61,7 +61,7 @@ fn enclosure_end_to_end() {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let base_id = BodyId::of(body_f);
     let v = doc.regenerate().body_by_id(base_id).unwrap().shape().volume().unwrap();
@@ -154,7 +154,7 @@ fn enclosure_end_to_end() {
             draft_deg: 0.0.into(),
             op: BoolOp::Cut,
             target: Some(base_id),
-        },
+         ext: None },
     );
     doc.add_feature(
         "Vents",

@@ -659,6 +659,8 @@ fn build_frame(
                 // uncoloured reference keeps the translucent reference green
                 color = [1.0, 1.0, 1.0, 1.0];
             }
+            let alpha = app.opacity.get(&b.body.id).copied().unwrap_or(1.0);
+            color[3] *= alpha;
             let offset = match explode {
                 Some((id, off)) if id == b.body.id => off,
                 _ => Vec3::ZERO,
@@ -666,7 +668,7 @@ fn build_frame(
             bodies.push(DrawBody {
                 mesh: m.clone(),
                 color,
-                translucent: b.body.reference && color[3] < 1.0,
+                translucent: (b.body.reference && color[3] < 1.0) || alpha < 0.99,
                 colors,
                 model: glam::Mat4::from_translation(offset) * to_mat4(app.tween_body(b.body.id)), top: false,
                 edges_only: false,
@@ -1795,6 +1797,10 @@ fn context_menu(app: &mut EasyCadApp, ui: &mut Ui) {
                 ui.close();
             }
             ui.separator();
+        }
+        if ui.button("Push / Pull face   E").clicked() {
+            app.open_dialog(crate::dialogs::DialogKind::Extrude);
+            ui.close();
         }
         if ui.button("Sketch on face   S").clicked() {
             app.open_sketch_on_selection();

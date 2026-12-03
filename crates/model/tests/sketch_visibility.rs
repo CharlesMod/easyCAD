@@ -18,7 +18,7 @@ fn doc_with_sketch() -> (Document, easycad_model::feature::SketchId) {
 fn extrude(doc: &mut Document, s: easycad_model::feature::SketchId) {
     doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
 }
 

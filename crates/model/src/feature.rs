@@ -134,6 +134,29 @@ pub struct AutoHole {
     pub fit: Option<crate::process::Fit>,
 }
 
+fn all_profiles() -> ProfileSel {
+    ProfileSel::All
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Optional extent modifiers for [`FeatureKind::Extrude`]: Through All,
+/// asymmetric two-sided extrusion, and start-plane offset.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtrudeExt {
+    /// Extrude through the entire target body (overrides `distance` on Join/Cut/Intersect).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub through_all: bool,
+    /// Optional second distance in the opposite direction (asymmetric two-sided extrude).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance2: Option<Expr>,
+    /// Optional start offset along the extrude direction before extruding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_offset: Option<Expr>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // stored once per feature; size is irrelevant
 pub enum FeatureKind {
@@ -153,6 +176,9 @@ pub enum FeatureKind {
         /// Body for Join/Cut/Intersect (`None` = the last solid body).
         #[serde(default)]
         target: Option<BodyId>,
+        /// Optional Through-All / Two-Sided / Start-Offset modifiers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ext: Option<ExtrudeExt>,
     },
     /// Extrude an existing planar face of a body: the face (with its holes) is the
     /// profile, its outward normal is +direction. `distance` is signed along that
@@ -173,6 +199,58 @@ pub enum FeatureKind {
         op: BoolOp,
         #[serde(default)]
         target: Option<BodyId>,
+    },
+    /// Sweep closed profile(s) of `profile_sketch` along the wire in `path_sketch`.
+    Sweep {
+        profile_sketch: SketchId,
+        #[serde(default = "all_profiles")]
+        profiles: ProfileSel,
+        path_sketch: SketchId,
+        op: BoolOp,
+        #[serde(default)]
+        target: Option<BodyId>,
+    },
+    /// Solid loft blending between 2 or more sketches (each providing a closed profile).
+    Loft {
+        sketches: Vec<SketchId>,
+        #[serde(default)]
+        ruled: bool,
+        op: BoolOp,
+        #[serde(default)]
+        target: Option<BodyId>,
+    },
+    /// Dedicated Hole feature: simple, counterbore, or countersink holes located at
+    /// standalone points / circle centers of `sketch`, cutting into `target`.
+    Hole {
+        sketch: SketchId,
+        diameter: Expr,
+        depth: Expr,
+        #[serde(default)]
+        through_all: bool,
+        #[serde(default)]
+        reverse: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cbore_dia: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cbore_depth: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        csink_dia: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        csink_angle_deg: Option<Expr>,
+        #[serde(default)]
+        target: Option<BodyId>,
+    },
+    /// Scale a solid or mesh body uniformly (or non-uniformly when `y`/`z` are set).
+    ScaleBody {
+        #[serde(default)]
+        body: Option<BodyId>,
+        factor: Expr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<Expr>,
+        #[serde(default = "yes")]
+        about_center: bool,
     },
     /// Edge sets: `(edges, radius, auto_reduce)` (when `edges` is not empty) followed
     /// by `sets`, each with its own radius; see [`FeatureKind::edge_sets`].
@@ -610,6 +688,10 @@ impl FeatureKind {
             FeatureKind::Extrude { .. } => "Extrude",
             FeatureKind::ExtrudeFace { .. } => "Extrude face",
             FeatureKind::Revolve { .. } => "Revolve",
+            FeatureKind::Sweep { .. } => "Sweep",
+            FeatureKind::Loft { .. } => "Loft",
+            FeatureKind::Hole { .. } => "Hole",
+            FeatureKind::ScaleBody { .. } => "Scale body",
             FeatureKind::Fillet { .. } => "Fillet",
             FeatureKind::Chamfer { .. } => "Chamfer",
             FeatureKind::Shell { .. } => "Shell",
@@ -647,7 +729,10 @@ impl FeatureKind {
         match self {
             FeatureKind::Extrude { sketch, .. }
             | FeatureKind::Revolve { sketch, .. }
+            | FeatureKind::Sweep { profile_sketch: sketch, .. }
+            | FeatureKind::Hole { sketch, .. }
             | FeatureKind::Rib { sketch, .. } => Some(*sketch),
+            FeatureKind::Loft { sketches, .. } => sketches.first().copied(),
             _ => None,
         }
     }

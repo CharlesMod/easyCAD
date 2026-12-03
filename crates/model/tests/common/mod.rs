@@ -20,14 +20,14 @@ pub fn enclosure_doc() -> (Document, BodyId) {
     let outer = doc.add_sketch(outer);
     let body = BodyId::of(doc.add_feature(
         "Body",
-        FeatureKind::Extrude { sketch: outer, profiles: ProfileSel::All, distance: "h".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: outer, profiles: ProfileSel::All, distance: "h".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     let mut inner = Sketch::new("Cavity", Plane::XY.offset(2.0));
     inner.rounded_rect(DVec2::ZERO, "w - 2*wall", "d - 2*wall", "r - wall", (76.0, 56.0, 4.0));
     let inner = doc.add_sketch(inner);
     doc.add_feature(
         "Cavity",
-        FeatureKind::Extrude { sketch: inner, profiles: ProfileSel::All, distance: "h - 2*wall".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body) },
+        FeatureKind::Extrude { sketch: inner, profiles: ProfileSel::All, distance: "h - 2*wall".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body), ext: None },
     );
     let pts = [(-28.0, -18.0), (28.0, -18.0), (28.0, 18.0), (-28.0, 18.0)].map(|p| DVec2::new(p.0, p.1)).to_vec();
     doc.add_feature(

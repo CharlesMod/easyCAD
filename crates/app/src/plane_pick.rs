@@ -34,6 +34,8 @@ pub struct PlanePick {
     /// The document had no geometry when the pick began: geometry arriving later
     /// (an import, a wizard, Claude) ends the pick, the planes having served.
     pub scene_was_empty: bool,
+    /// When `Some`, clicking a plane re-hosts this existing sketch instead of starting a new one.
+    pub rehost_sketch: Option<easycad_model::feature::SketchId>,
 }
 
 pub const HINT: &str = "Click a plane or flat face to sketch on (Esc to cancel)";
@@ -223,7 +225,11 @@ pub fn interact(app: &mut EasyCadApp, ui: &Ui, resp: &egui::Response, rect: Rect
     }
     if resp.clicked_by(egui::PointerButton::Primary) {
         if let Some(t) = target {
-            app.start_sketch_on_target(&t);
+            if let Some(sid) = app.plane_pick.as_ref().and_then(|pp| pp.rehost_sketch) {
+                app.rehost_sketch_on_target(sid, &t);
+            } else {
+                app.start_sketch_on_target(&t);
+            }
             ui.ctx().request_repaint();
         }
     }

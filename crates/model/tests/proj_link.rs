@@ -18,7 +18,7 @@ fn extrude(sketch: SketchId, dist: f64) -> FeatureKind {
         draft_deg: 0.0.into(),
         op: BoolOp::NewBody,
         target: None,
-    }
+     ext: None }
 }
 
 /// Sketch A (z = 0) built by `make`, extruded 10; the model edges on top (z = 10)

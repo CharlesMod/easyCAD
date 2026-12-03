@@ -19,7 +19,7 @@ fn block(doc: &mut Document, w: f64, d: f64, h: f64) -> BodyId {
     let s = doc.add_sketch(s);
     BodyId::of(doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ))
 }
 
@@ -131,7 +131,7 @@ fn standoff_exclusions_gussets_and_lid_holes() {
     let c = doc.add_sketch(c);
     doc.add_feature(
         "Cavity",
-        FeatureKind::Extrude { sketch: c, profiles: ProfileSel::All, distance: 26.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(b) },
+        FeatureKind::Extrude { sketch: c, profiles: ProfileSel::All, distance: 26.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(b), ext: None },
     );
     let holes = [(-30.0, -25.0), (30.0, -25.0), (30.0, 25.0), (-30.0, 25.0), (40.0, -30.0)];
     let mut dxf = String::from("  0\nSECTION\n  2\nHEADER\n  9\n$INSUNITS\n 70\n     4\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n");

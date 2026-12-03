@@ -32,7 +32,10 @@
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepBuilderAPI_GTransform.hxx>
+#include <gp_GTrsf.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepLib.hxx>
 #include <ShapeAnalysis_Curve.hxx>
@@ -629,6 +632,16 @@ std::unique_ptr<Shape> extrude_draft(const Shape &s, V3 v, double angle_rad, con
   return wrap(simplify(r));
 }
 
+std::unique_ptr<Shape> wire_from_edges(rust::Slice<const EdgeSpec> edges) {
+  if (edges.empty()) fail("wire_from_edges: no edges");
+  std::vector<TopoDS_Edge> es;
+  es.reserve(edges.size());
+  for (const auto &e : edges) {
+    es.push_back(edgeFromSpec(e));
+  }
+  return wrap(wireFrom(es));
+}
+
 std::unique_ptr<Shape> revolve(const Shape &s, V3 origin, V3 dir, double angle_rad) {
   requireShape(s, "revolve");
   if (std::abs(angle_rad) < 1e-9) fail("revolve angle must be non-zero");
@@ -636,6 +649,70 @@ std::unique_ptr<Shape> revolve(const Shape &s, V3 origin, V3 dir, double angle_r
   BRepPrimAPI_MakeRevol mr(s.s, ax, angle_rad, Standard_True);
   if (!mr.IsDone()) fail("revolve failed");
   return wrap(simplify(mr.Shape()));
+}
+
+std::unique_ptr<Shape> sweep(const Shape &profile, const Shape &spine) {
+  requireShape(profile, "sweep profile");
+  requireShape(spine, "sweep path");
+  TopoDS_Wire w;
+  if (spine.s.ShapeType() == TopAbs_WIRE) {
+    w = TopoDS::Wire(spine.s);
+  } else {
+    TopExp_Explorer ex(spine.s, TopAbs_WIRE);
+    if (!ex.More()) fail("sweep path has no wire");
+    w = TopoDS::Wire(ex.Current());
+  }
+  BRepOffsetAPI_MakePipe mp(w, profile.s);
+  mp.Build();
+  if (!mp.IsDone()) fail("sweep failed");
+  return wrap(simplify(healIfInvalid(mp.Shape(), "sweep")));
+}
+
+std::unique_ptr<Shape> loft(const Shape &wires_compound, bool ruled) {
+  requireShape(wires_compound, "loft");
+  BRepOffsetAPI_ThruSections ts(Standard_True, ruled ? Standard_True : Standard_False);
+  int count = 0;
+  for (TopoDS_Iterator it(wires_compound.s); it.More(); it.Next()) {
+    const TopoDS_Shape &ch = it.Value();
+    if (ch.ShapeType() == TopAbs_WIRE) {
+      ts.AddWire(TopoDS::Wire(ch));
+      ++count;
+    } else {
+      TopExp_Explorer ex(ch, TopAbs_WIRE);
+      if (ex.More()) {
+        ts.AddWire(TopoDS::Wire(ex.Current()));
+        ++count;
+      }
+    }
+  }
+  if (count < 2) fail("loft needs at least two section profiles");
+  ts.CheckCompatibility(Standard_True);
+  ts.Build();
+  if (!ts.IsDone()) fail("loft failed");
+  return wrap(simplify(healIfInvalid(ts.Shape(), "loft")));
+}
+
+std::unique_ptr<Shape> scale_shape(const Shape &s, V3 center, double fx, double fy, double fz) {
+  requireShape(s, "scale");
+  if (fx <= 1e-6 || fy <= 1e-6 || fz <= 1e-6) fail("scale factor must be positive");
+  gp_Pnt c = P(center);
+  if (std::abs(fx - fy) < 1e-12 && std::abs(fx - fz) < 1e-12) {
+    gp_Trsf t;
+    t.SetScale(c, fx);
+    BRepBuilderAPI_Transform bt(s.s, t, Standard_True);
+    if (!bt.IsDone()) fail("scale failed");
+    return wrap(bt.Shape());
+  }
+  gp_GTrsf gt;
+  gt.SetValue(1, 1, fx);
+  gt.SetValue(2, 2, fy);
+  gt.SetValue(3, 3, fz);
+  gt.SetValue(1, 4, c.X() * (1.0 - fx));
+  gt.SetValue(2, 4, c.Y() * (1.0 - fy));
+  gt.SetValue(3, 4, c.Z() * (1.0 - fz));
+  BRepBuilderAPI_GTransform bt(s.s, gt, Standard_True);
+  if (!bt.IsDone()) fail("non-uniform scale failed");
+  return wrap(bt.Shape());
 }
 
 // ---------------------------------------------------------------- booleans

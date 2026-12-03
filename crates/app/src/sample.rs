@@ -195,7 +195,7 @@ pub fn sensor_node() -> Document {
             draft_deg: "0".into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let base = BodyId::of(body);
     doc.edit("Rename body", |d| {
@@ -246,7 +246,7 @@ pub fn sensor_node() -> Document {
             draft_deg: "0".into(),
             op: BoolOp::Join,
             target: Some(base),
-        },
+         ext: None },
     );
 
     // USB-C cutout through the front wall
@@ -272,7 +272,7 @@ pub fn sensor_node() -> Document {
             draft_deg: "0".into(),
             op: BoolOp::Cut,
             target: Some(base),
-        },
+         ext: None },
     );
 
     doc.add_feature(

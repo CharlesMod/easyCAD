@@ -77,7 +77,7 @@ fn block(doc: &mut Document, name: &str, lo: DVec3, hi: DVec3, op: BoolOp, targe
     let s = doc.add_sketch(s);
     doc.add_feature(
         name,
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: (hi.z - lo.z).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op, target },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: (hi.z - lo.z).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op, target, ext: None },
     )
 }
 

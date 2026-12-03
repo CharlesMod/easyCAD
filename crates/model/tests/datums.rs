@@ -18,7 +18,7 @@ const EPS: f64 = 1e-6;
 fn extrude(doc: &mut Document, name: &str, s: SketchId, dist: &str) -> FeatureId {
     doc.add_feature(
         name,
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: dist.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: dist.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     )
 }
 

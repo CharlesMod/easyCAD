@@ -115,7 +115,7 @@ fn plate_doc() -> (Document, BodyId) {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     (doc, BodyId::of(f))
 }
@@ -198,7 +198,7 @@ fn snap_to_circular_edge() {
             draft_deg: 0.0.into(),
             op: BoolOp::Cut,
             target: Some(plate),
-        },
+         ext: None },
     );
     let shcs = BuiltinSource.parts().into_iter().find(|p| p.id == "iso4762").unwrap();
     let r = doc.part_ref(&shcs, "M3x8").unwrap();

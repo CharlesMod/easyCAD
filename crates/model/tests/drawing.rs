@@ -23,14 +23,14 @@ fn part() -> (Document, BodyId, FeatureId) {
     let s = doc.add_sketch(s);
     let b = BodyId::of(doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     let mut h = Sketch::new("H", Plane::XY);
     h.circle(DVec2::new(20.0, 15.0), 4.0);
     let h = doc.add_sketch(h);
     let hole = doc.add_feature(
         "Hole",
-        FeatureKind::Extrude { sketch: h, profiles: ProfileSel::All, distance: 50.0.into(), symmetric: true, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(b) },
+        FeatureKind::Extrude { sketch: h, profiles: ProfileSel::All, distance: 50.0.into(), symmetric: true, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(b), ext: None },
     );
     doc.add_feature(
         "Chamfer",
@@ -557,7 +557,7 @@ fn assembly_section_and_bom_table_fit() {
         let mut s = Sketch::new(name, Plane::XY);
         s.rect(DVec2::ZERO, DVec2::new(w, 20.0));
         let sk = doc.add_sketch_in(c, s).unwrap();
-        doc.add_feature_in(c, name, FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None }).unwrap();
+        doc.add_feature_in(c, name, FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None }).unwrap();
         c
     };
     let base = mk(&mut doc, "Base plate with a long descriptive name", 60.0, 5.0);

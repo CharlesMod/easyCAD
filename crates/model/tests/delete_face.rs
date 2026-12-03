@@ -24,7 +24,7 @@ fn extrude(doc: &mut Document, name: &str, plane: Plane, build: impl FnOnce(&mut
             draft_deg: 0.0.into(),
             op,
             target: None,
-        },
+         ext: None },
     )
 }
 

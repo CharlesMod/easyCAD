@@ -202,7 +202,12 @@ fn role_of(kind: &FeatureKind, f: &FaceInfo, sketch_plane: Option<&crate::geom::
                 FaceRole::Side
             }
         }
-        FeatureKind::ExtrudeFace { .. } | FeatureKind::Revolve { .. } => FaceRole::Side,
+        FeatureKind::ExtrudeFace { .. }
+        | FeatureKind::Revolve { .. }
+        | FeatureKind::Sweep { .. }
+        | FeatureKind::Loft { .. } => FaceRole::Side,
+        FeatureKind::Hole { .. } => FaceRole::Hole,
+        FeatureKind::ScaleBody { .. } => FaceRole::Copy,
         FeatureKind::Fillet { .. } => FaceRole::Fillet,
         FeatureKind::Chamfer { .. } => FaceRole::Chamfer,
         FeatureKind::Shell { .. } => FaceRole::Inner,

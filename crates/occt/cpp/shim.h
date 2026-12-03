@@ -95,10 +95,13 @@ std::unique_ptr<Shape> make_cylinder(V3 base, V3 dir, double r, double h);
 std::unique_ptr<Shape> make_cone(V3 base, V3 dir, double r1, double r2, double h);
 
 std::unique_ptr<Shape> face_from_edges(const Frame &frame, rust::Slice<const EdgeSpec> edges);
+std::unique_ptr<Shape> wire_from_edges(rust::Slice<const EdgeSpec> edges);
 std::unique_ptr<Shape> extrude(const Shape &s, V3 v);
 std::unique_ptr<Shape> extrude_draft(const Shape &s, V3 v, double angle_rad, const Frame &neutral);
 std::unique_ptr<Shape> taper_prism(const Shape &s, V3 v, double inset);
 std::unique_ptr<Shape> revolve(const Shape &s, V3 origin, V3 dir, double angle_rad);
+std::unique_ptr<Shape> sweep(const Shape &profile, const Shape &spine);
+std::unique_ptr<Shape> loft(const Shape &wires_compound, bool ruled);
 
 std::unique_ptr<Shape> boolean(const Shape &a, const Shape &b, uint32_t op);
 std::unique_ptr<Shape> fuse_all(const Shape &c);
@@ -118,6 +121,7 @@ std::unique_ptr<Shape> draft(const Shape &s, rust::Slice<const uint32_t> faces, 
                              double angle_rad, const Frame &neutral);
 
 std::unique_ptr<Shape> translate(const Shape &s, V3 v);
+std::unique_ptr<Shape> scale_shape(const Shape &s, V3 center, double fx, double fy, double fz);
 std::unique_ptr<Shape> rotate(const Shape &s, V3 origin, V3 dir, double angle_rad);
 std::unique_ptr<Shape> mirror(const Shape &s, V3 origin, V3 normal);
 std::unique_ptr<Shape> half_space_side(const Shape &s, V3 origin, V3 normal, bool above);

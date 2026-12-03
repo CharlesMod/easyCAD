@@ -15,7 +15,7 @@ fn sk(doc: &mut Document, name: &str) -> SketchId {
 fn ext(doc: &mut Document, s: SketchId) -> FeatureId {
     doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     )
 }
 

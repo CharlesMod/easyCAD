@@ -83,6 +83,8 @@ pub struct EasyCadApp {
     pub stack_since: f64,
     pub hover_pos: Option<egui::Pos2>,
     pub hidden: HashSet<BodyId>,
+    /// Per-body viewport opacity (default 1.0 when absent).
+    pub opacity: std::collections::HashMap<BodyId, f32>,
     pub mode: Mode,
     pub dialog: Option<Dialog>,
     pub params: ParamsUi,
@@ -241,6 +243,7 @@ impl EasyCadApp {
             stack_since: 0.0,
             hover_pos: None,
             hidden: HashSet::new(),
+            opacity: std::collections::HashMap::new(),
             mode: Mode::Model,
             dialog: None,
             params: ParamsUi::default(),
@@ -1183,6 +1186,56 @@ impl EasyCadApp {
         }
     }
 
+    /// Re-host an existing sketch onto a new plane/face/datum (undoable).
+    pub fn rehost_sketch_on_target(
+        &mut self,
+        sid: easycad_model::feature::SketchId,
+        t: &crate::plane_pick::Target,
+    ) {
+        self.plane_pick = None;
+        let Some((pl, _)) = crate::plane_pick::resolve(self, t) else { return };
+        let src = match t {
+            crate::plane_pick::Target::Datum(f) => Some(*f),
+            _ => None,
+        };
+        let scope = self.scope();
+        let r = crate::scope::edit(&mut self.doc, scope, "Change sketch plane", |d| {
+            let sk = d
+                .sketch_mut(sid)
+                .ok_or_else(|| DocError::Other("sketch not found".into()))?;
+            sk.plane = pl;
+            sk.plane_src = src;
+            Ok::<_, DocError>(())
+        });
+        match r {
+            Ok(()) => {
+                self.request_model();
+                self.toast("Changed sketch plane");
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
+    /// Move a feature earlier (`delta = -1`) or later (`delta = 1`) in the history (undoable).
+    pub fn move_feature(&mut self, fid: FeatureId, delta: isize) {
+        let scope = self.scope();
+        let r = crate::scope::edit(&mut self.doc, scope, "Reorder feature", |d| {
+            let Some(pos) = d.features.iter().position(|f| f.id == fid) else {
+                return Err(DocError::Other("feature not found".into()));
+            };
+            let target = (pos as isize + delta).clamp(0, d.features.len().saturating_sub(1) as isize) as usize;
+            if target != pos {
+                let f = d.features.remove(pos);
+                d.features.insert(target, f);
+            }
+            Ok::<_, DocError>(())
+        });
+        match r {
+            Ok(()) => self.request_model(),
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
     /// Convert a locked reference `ImportStep` into separate editable solid bodies (undoable).
     pub fn explode_step_to_bodies(&mut self, fid: FeatureId) {
         let scope = self.scope();
@@ -1233,6 +1286,7 @@ impl EasyCadApp {
         self.path = path;
         self.selection.clear();
         self.hidden.clear();
+        self.opacity.clear();
         self.dialog = None;
         self.plane_pick = None;
         self.inspect = None;

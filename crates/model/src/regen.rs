@@ -672,7 +672,12 @@ fn fingerprint(f: &Feature, doc: &DocData, vals: &Values) -> u64 {
     let mut h = DefaultHasher::new();
     let mut deps = vec![serde_json::to_value(f).unwrap_or_default()];
     let sketch = match &f.kind {
-        FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Rib { sketch, .. } => Some(*sketch),
+        FeatureKind::Extrude { sketch, .. }
+        | FeatureKind::Revolve { sketch, .. }
+        | FeatureKind::Sweep { profile_sketch: sketch, .. }
+        | FeatureKind::Hole { sketch, .. }
+        | FeatureKind::Rib { sketch, .. } => Some(*sketch),
+        FeatureKind::Loft { sketches, .. } => sketches.first().copied(),
         _ => None,
     };
     if let Some(s) = sketch.and_then(|s| doc.sketch(s)) {
@@ -1261,14 +1266,74 @@ impl Ctx<'_> {
             FeatureKind::MeshBoolean { target, tools, op, clearance, positions, keep_tools } => {
                 self.mesh_boolean(st, fid, *target, tools, *op, clearance, positions, *keep_tools)?;
             }
-            FeatureKind::Extrude { sketch, profiles, distance, symmetric, reverse, draft_deg, op, target } => {
-                let (plane, prs) = self.profiles(*sketch, profiles, st)?;
-                let d = self.ev(distance)?;
+            FeatureKind::Extrude { sketch, profiles, distance, symmetric, reverse, draft_deg, op, target, ext } => {
+                let (mut plane, prs) = self.profiles(*sketch, profiles, st)?;
+                let mut d = self.ev(distance)?;
                 let draft = self.ev(draft_deg)?;
                 let dir = if *reverse { -plane.normal } else { plane.normal };
+                let ext = ext.as_ref();
+                if let Some(off_expr) = ext.and_then(|e| e.start_offset.as_ref()) {
+                    let off = self.ev(off_expr)?;
+                    if off.abs() > 1e-9 {
+                        plane.origin += dir * off;
+                    }
+                }
+                if ext.is_some_and(|e| e.through_all) {
+                    // Size to clear the entire target body (or all active solids) along dir
+                    let bb_opt = self
+                        .target(st, *target)
+                        .ok()
+                        .and_then(|ti| st.bodies[ti].shape().bbox().ok())
+                        .or_else(|| {
+                            let mut acc: Option<occt::BBox> = None;
+                            for b in st.bodies.iter().filter(|b| !b.reference) {
+                                if let Ok(bb) = b.shape().bbox() {
+                                    acc = Some(match acc {
+                                        None => bb,
+                                        Some(a) => occt::BBox { min: a.min.min(bb.min), max: a.max.max(bb.max) },
+                                    });
+                                }
+                            }
+                            acc
+                        });
+                    if let Some(bb) = bb_opt {
+                        let diag = bb.size().length().max(10.0);
+                        let mut max_proj = 0.0_f64;
+                        for i in 0..8 {
+                            let corner = DVec3::new(
+                                if i & 1 == 0 { bb.min.x } else { bb.max.x },
+                                if i & 2 == 0 { bb.min.y } else { bb.max.y },
+                                if i & 4 == 0 { bb.min.z } else { bb.max.z },
+                            );
+                            max_proj = max_proj.max((corner - plane.origin).dot(dir));
+                        }
+                        d = (max_proj + diag * 0.25 + 5.0).max(1.0);
+                    } else {
+                        d = d.abs().max(100.0);
+                    }
+                }
+                let d2 = if !*symmetric && !ext.is_some_and(|e| e.through_all) {
+                    match ext.and_then(|e| e.distance2.as_ref()) {
+                        Some(expr2) => {
+                            let v = self.ev(expr2)?;
+                            (v > 1e-6).then_some(v)
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                };
                 let mut tools = Vec::new();
                 for pr in &prs {
-                    tools.push(profile_face(&plane, pr)?.extrude_ext(&frame(&plane), dir, d, *symmetric, draft)?);
+                    let f = profile_face(&plane, pr)?;
+                    let solid = if let Some(d2) = d2 {
+                        let s1 = f.extrude_ext(&frame(&plane), dir, d, false, draft)?;
+                        let s2 = f.extrude_ext(&frame(&plane), -dir, d2, false, draft)?;
+                        s1.fuse(&s2)?
+                    } else {
+                        f.extrude_ext(&frame(&plane), dir, d, *symmetric, draft)?
+                    };
+                    tools.push(solid);
                 }
                 let tool = self.tx(fuse_many(&tools)?)?;
                 self.apply_op(st, fid, name, *op, *target, tool)?;
@@ -1299,6 +1364,155 @@ impl Ctx<'_> {
                 }
                 let tool = self.tx(fuse_many(&tools)?)?;
                 self.apply_op(st, fid, name, *op, *target, tool)?;
+            }
+            FeatureKind::Sweep { profile_sketch, profiles, path_sketch, op, target } => {
+                let (plane, prs) = self.profiles(*profile_sketch, profiles, st)?;
+                let path_sk = self.sketch(*path_sketch, st)?;
+                let path_segs = path_sk.segments();
+                if path_segs.is_empty() {
+                    return fail(format!("sweep path sketch `{}` has no geometry", path_sk.name));
+                }
+                let path_edges: Vec<Edge> = path_segs.iter().map(|s| seg3(&path_sk.plane, s)).collect();
+                let spine = Shape::wire_from_edges(&path_edges)?;
+                let mut tools = Vec::new();
+                for pr in &prs {
+                    let f = profile_face(&plane, pr)?;
+                    tools.push(f.sweep(&spine)?);
+                }
+                let tool = self.tx(fuse_many(&tools)?)?;
+                self.apply_op(st, fid, name, *op, *target, tool)?;
+            }
+            FeatureKind::Loft { sketches, ruled, op, target } => {
+                if sketches.len() < 2 {
+                    return fail("loft requires at least two sketches");
+                }
+                let mut wires = Vec::with_capacity(sketches.len());
+                for &sid in sketches {
+                    let (plane, prs) = self.profiles(sid, &ProfileSel::All, st)?;
+                    let pr = prs.first().ok_or_else(|| Fail::msg("loft sketch has no closed profile"))?;
+                    let edges: Vec<Edge> = pr.outer.iter().map(|s| seg3(&plane, s)).collect();
+                    wires.push(Shape::wire_from_edges(&edges)?);
+                }
+                let refs: Vec<&Shape> = wires.iter().collect();
+                let tool = self.tx(Shape::loft(&refs, *ruled)?)?;
+                self.apply_op(st, fid, name, *op, *target, tool)?;
+            }
+            FeatureKind::Hole {
+                sketch,
+                diameter,
+                depth,
+                through_all,
+                reverse,
+                cbore_dia,
+                cbore_depth,
+                csink_dia,
+                csink_angle_deg,
+                target,
+            } => {
+                let sk = self.sketch(*sketch, st)?;
+                let dia = self.ev(diameter)?;
+                if dia <= 1e-4 {
+                    return fail("hole diameter must be positive");
+                }
+                let r = dia * 0.5;
+                let dir = if *reverse { sk.plane.normal } else { -sk.plane.normal }.normalize();
+                let mut d = self.ev(depth)?;
+                if *through_all {
+                    let ti = self.target(st, *target)?;
+                    if let Ok(bb) = st.bodies[ti].shape().bbox() {
+                        let diag = bb.size().length().max(10.0);
+                        d = diag + 10.0;
+                    } else {
+                        d = d.abs().max(100.0);
+                    }
+                }
+                if d <= 1e-4 {
+                    return fail("hole depth must be positive");
+                }
+                // Locate hole centers from circle centers + standalone (unreferenced) sketch points
+                let mut used_pts = std::collections::HashSet::new();
+                let mut centers: Vec<DVec2> = Vec::new();
+                for e in &sk.entities {
+                    for pid in e.geom.points() {
+                        used_pts.insert(pid);
+                    }
+                    if let crate::sketch::Geom::Circle { center, .. } = e.geom {
+                        if let Some(&p) = sk.points.get(center.0 as usize) {
+                            centers.push(p);
+                        }
+                    }
+                }
+                for (i, &p) in sk.points.iter().enumerate() {
+                    if !used_pts.contains(&crate::sketch::PointId(i as u32)) {
+                        centers.push(p);
+                    }
+                }
+                if centers.is_empty() {
+                    centers.extend(sk.points.iter().copied());
+                }
+                if centers.is_empty() {
+                    return fail(format!("hole sketch `{}` has no points or circles", sk.name));
+                }
+                let cb_d = match (cbore_dia, cbore_depth) {
+                    (Some(cd), Some(ch)) => {
+                        let (a, b) = (self.ev(cd)?, self.ev(ch)?);
+                        (a > dia && b > 1e-4).then_some((a, b))
+                    }
+                    _ => None,
+                };
+                let cs_d = match (csink_dia, csink_angle_deg) {
+                    (Some(cd), Some(ang)) => {
+                        let (a, b) = (self.ev(cd)?, self.ev(ang)?);
+                        (a > dia && b > 1.0 && b < 179.0).then_some((a, b))
+                    }
+                    _ => None,
+                };
+                let mut tools = Vec::new();
+                for c2 in centers {
+                    let p0 = sk.plane.to_world(c2) - dir * 0.2;
+                    let mut htool = Shape::cylinder(p0, dir, r, d + 0.2)?;
+                    if let Some((cd, ch)) = cb_d {
+                        let cb = Shape::cylinder(p0, dir, cd * 0.5, ch + 0.2)?;
+                        htool = htool.fuse(&cb)?;
+                    }
+                    if let Some((cd, ang)) = cs_d {
+                        let half = (ang * 0.5).to_radians();
+                        let ch = ((cd - dia) * 0.5) / half.tan();
+                        if ch > 1e-4 {
+                            let top_r = cd * 0.5 + 0.2 * half.tan();
+                            let cs = Shape::cone(p0, dir, top_r, r, ch + 0.2)?;
+                            htool = htool.fuse(&cs)?;
+                        }
+                    }
+                    tools.push(htool);
+                }
+                let tool = self.tx(fuse_many(&tools)?)?;
+                self.apply_op(st, fid, name, BoolOp::Cut, *target, tool)?;
+            }
+            FeatureKind::ScaleBody { body, factor, y, z, about_center } => {
+                let i = self.target(st, *body)?;
+                let fx = self.ev(factor)?;
+                let fy = match y { Some(e) => self.ev(e)?, None => fx };
+                let fz = match z { Some(e) => self.ev(e)?, None => fx };
+                if fx <= 1e-6 || fy <= 1e-6 || fz <= 1e-6 {
+                    return fail("scale factor must be positive");
+                }
+                if let Some(m) = st.bodies[i].mesh_solid() {
+                    let bb = m.bbox();
+                    let c = if *about_center { bb.center() } else { DVec3::ZERO };
+                    let aff = glam::DAffine3::from_translation(c)
+                        * glam::DAffine3::from_scale(DVec3::new(fx, fy, fz))
+                        * glam::DAffine3::from_translation(-c);
+                    st.bodies[i].geom = BodyGeom::from_mesh(m.transformed(&aff));
+                } else {
+                    let c = if *about_center {
+                        st.bodies[i].shape().bbox().map(|b| b.center()).unwrap_or(DVec3::ZERO)
+                    } else {
+                        DVec3::ZERO
+                    };
+                    let scaled = st.bodies[i].shape().scaled(c, DVec3::new(fx, fy, fz))?;
+                    st.bodies[i].geom = BodyGeom::new(scaled);
+                }
             }
             FeatureKind::Fillet { body, skipped, .. } | FeatureKind::Chamfer { body, skipped, .. } => {
                 let is_fillet = matches!(kind, FeatureKind::Fillet { .. });

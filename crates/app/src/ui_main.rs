@@ -414,6 +414,24 @@ fn toolbar(app: &mut EasyCadApp, ui: &mut Ui) {
                                 "Revolve a profile (R)",
                                 Cmd::Dialog(DialogKind::Revolve),
                             ),
+                            (
+                                Icon::Extrude,
+                                "Sweep",
+                                "Sweep a profile along a path sketch",
+                                Cmd::Dialog(DialogKind::Sweep),
+                            ),
+                            (
+                                Icon::Extrude,
+                                "Loft",
+                                "Loft between 2 or more sketches",
+                                Cmd::Dialog(DialogKind::Loft),
+                            ),
+                            (
+                                Icon::Boss,
+                                "Hole",
+                                "Simple, counterbore, or countersink holes",
+                                Cmd::Dialog(DialogKind::Hole),
+                            ),
                         ],
                     ),
                     (
@@ -448,6 +466,12 @@ fn toolbar(app: &mut EasyCadApp, ui: &mut Ui) {
                                 "Split",
                                 "Split a body at a plane",
                                 Cmd::Dialog(DialogKind::Split),
+                            ),
+                            (
+                                Icon::Pattern,
+                                "Scale",
+                                "Scale a body uniformly or per axis",
+                                Cmd::Dialog(DialogKind::ScaleBody),
                             ),
 
 
@@ -1021,6 +1045,29 @@ fn browser_doc_contents(app: &mut EasyCadApp, ui: &mut Ui, assembly: bool) {
             }
             app.orientation_body = Some(id);
         }
+        resp.context_menu(|ui| {
+            if ui.button(if vis { "Hide body" } else { "Show body" }).clicked() {
+                if vis {
+                    app.hidden.insert(id);
+                } else {
+                    app.hidden.remove(&id);
+                }
+                ui.close();
+            }
+            ui.separator();
+            let cur_a = app.opacity.get(&id).copied().unwrap_or(1.0);
+            for (lbl, val) in [("Opacity: 100%", 1.0_f32), ("Opacity: 50% (translucent)", 0.5), ("Opacity: 25% (ghost)", 0.25)] {
+                let mark = if (cur_a - val).abs() < 0.05 { "✓ " } else { "   " };
+                if ui.button(format!("{mark}{lbl}")).clicked() {
+                    if val >= 0.99 {
+                        app.opacity.remove(&id);
+                    } else {
+                        app.opacity.insert(id, val);
+                    }
+                    ui.close();
+                }
+            }
+        });
     }
     let (r, _) = row(ui, 26.0, 28.0, false);
     p.text(
@@ -1096,6 +1143,14 @@ fn browser_doc_contents(app: &mut EasyCadApp, ui: &mut Ui, assembly: bool) {
         resp.context_menu(|ui| {
             if ui.button("Edit sketch").clicked() {
                 edit = Some(sid);
+                ui.close();
+            }
+            if ui.button("Change sketch plane…").clicked() {
+                app.dialog = None;
+                app.plane_pick = Some(crate::plane_pick::PlanePick {
+                    rehost_sketch: Some(sid),
+                    ..Default::default()
+                });
                 ui.close();
             }
             if ui.button("Delete").clicked() {
@@ -1564,6 +1619,10 @@ pub fn feature_code(k: &FeatureKind) -> (&'static str, Color32) {
     match k {
         FeatureKind::Extrude { .. } | FeatureKind::ExtrudeFace { .. } => ("EX", theme::TEXT_DIM),
         FeatureKind::Revolve { .. } => ("RV", theme::TEXT_DIM),
+        FeatureKind::Sweep { .. } => ("SW", theme::TEXT_DIM),
+        FeatureKind::Loft { .. } => ("LF", theme::TEXT_DIM),
+        FeatureKind::Hole { .. } => ("HL", theme::ORANGE_SOFT),
+        FeatureKind::ScaleBody { .. } => ("SC", theme::ORANGE_SOFT),
         FeatureKind::Fillet { .. } => ("FL", theme::ORANGE_SOFT),
         FeatureKind::Chamfer { .. } => ("CH", theme::ORANGE_SOFT),
         FeatureKind::Shell { .. } => ("SH", theme::ORANGE_SOFT),
@@ -1714,6 +1773,49 @@ pub fn status_text(app: &EasyCadApp) -> String {
     s
 }
 
+/// Quick status-bar measurement when 2 faces/edges are selected in the viewport.
+fn quick_measure_text(app: &EasyCadApp) -> Option<String> {
+    if app.selection.len() != 2 {
+        return None;
+    }
+    let m = app.model.as_deref()?;
+    let pt_and_dir = |k: &PickKey| -> Option<(glam::DVec3, Option<glam::DVec3>)> {
+        let mb = m.meshed(k.body)?;
+        let xf = m.xf(k.body);
+        match k.kind {
+            PickKind::Face(f) => {
+                let info = mb.faces.get(f as usize)?;
+                let p = xf.transform_point3(info.point);
+                let n = (info.kind == easycad_model::occt::SurfaceKind::Plane)
+                    .then(|| xf.transform_vector3(info.normal).normalize_or_zero());
+                Some((p, n))
+            }
+            PickKind::Edge(e) => {
+                let info = mb.edges.get(e as usize)?;
+                Some((xf.transform_point3(info.midpoint), Some(xf.transform_vector3(info.tangent).normalize_or_zero())))
+            }
+            PickKind::Body => {
+                let bb = mb.body.shape().bbox().ok()?;
+                Some((xf.transform_point3(bb.center()), None))
+            }
+        }
+    };
+    let (p1, n1) = pt_and_dir(&app.selection[0])?;
+    let (p2, n2) = pt_and_dir(&app.selection[1])?;
+    let dist = match (n1, n2) {
+        (Some(a), Some(b)) if a.dot(b).abs() > 0.999 => (p2 - p1).dot(a).abs(),
+        _ => p1.distance(p2),
+    };
+    let mut s = format!("Δ {:.2} mm", dist);
+    if let (Some(a), Some(b)) = (n1, n2) {
+        let deg = a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
+        if deg > 0.05 && (180.0 - deg) > 0.05 {
+            s.push_str(&format!(" · {deg:.1}°"));
+        }
+    }
+    Some(s)
+}
+
 fn status_bar(app: &mut EasyCadApp, ui: &mut Ui) {
     egui::Panel::bottom("status")
         .exact_size(28.0)
@@ -1724,6 +1826,9 @@ fn status_bar(app: &mut EasyCadApp, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing.x = if w < 720.0 { 10.0 } else { 16.0 };
                 let small = |t: &str| RichText::new(t).size(11.0).color(theme::TEXT_MUTED);
                 ui.label(small(&status_text(app)));
+                if let Some(qm) = quick_measure_text(app) {
+                    ui.label(RichText::new(qm).size(11.0).color(theme::ACCENT));
+                }
                 if app.regenerating() {
                     crate::widgets::spinner(ui, 10.0, Some(theme::TEXT_MUTED));
                 }

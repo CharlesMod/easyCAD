@@ -894,7 +894,7 @@ fn mesh_import_and_combine_dialog() {
     let s = doc.add_sketch(s);
     let post = BodyId::of(doc.add_feature(
         "Post",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 30.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 30.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     let mut h = harness(doc);
     let msg = h.state_mut().import_path(&stl).unwrap();
@@ -950,7 +950,7 @@ fn positions_panel() {
         let s = doc.add_sketch(s);
         ids.push(BodyId::of(doc.add_feature(
             name,
-            FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: (hi[2] - lo[2]).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+            FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: (hi[2] - lo[2]).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
         )));
     }
     let (lid, pile) = (ids[1], ids[2]);

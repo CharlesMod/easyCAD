@@ -549,6 +549,7 @@ fn body(app: &mut EasyCadApp, ui: &mut Ui) {
     let app_root = app.active.is_empty();
     let mut del_one: Option<HistItem> = None;
     let mut dbl: Option<FeatureId> = None;
+    let mut move_feat: Option<(FeatureId, isize)> = None;
     let mut sketch_edit = None;
     let mut accept: Option<FeatureId> = None;
     let mut hovered_branch: Option<usize> = None;
@@ -803,6 +804,14 @@ fn body(app: &mut EasyCadApp, ui: &mut Ui) {
                             dbl = Some(*id);
                             ui.close();
                         }
+                        if i > 0 && ui.button("Move earlier").clicked() {
+                            move_feat = Some((*id, -1));
+                            ui.close();
+                        }
+                        if i + 1 < feats.len() && ui.button("Move later").clicked() {
+                            move_feat = Some((*id, 1));
+                            ui.close();
+                        }
                         if ui.button("Delete").clicked() {
                             del_one = Some(HistItem::Feature(*id));
                             ui.close();
@@ -867,6 +876,9 @@ fn body(app: &mut EasyCadApp, ui: &mut Ui) {
     crate::hist_sel::confirm_ui(app, &ui_outer_ctx);
     if let Some(id) = dbl {
         app.edit_feature(id);
+    }
+    if let Some((fid, delta)) = move_feat {
+        app.move_feature(fid, delta);
     }
     if let Some(s) = sketch_edit {
         app.open_sketch(Some(s));

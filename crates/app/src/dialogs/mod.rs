@@ -41,6 +41,10 @@ impl BuildCx {
 pub enum DialogKind {
     Extrude,
     Revolve,
+    Sweep,
+    Loft,
+    Hole,
+    ScaleBody,
     Fillet,
     Chamfer,
     Shell,
@@ -67,6 +71,10 @@ impl DialogKind {
         match self {
             DialogKind::Extrude => "Extrude",
             DialogKind::Revolve => "Revolve",
+            DialogKind::Sweep => "Sweep",
+            DialogKind::Loft => "Loft",
+            DialogKind::Hole => "Hole",
+            DialogKind::ScaleBody => "Scale body",
             DialogKind::Fillet => "Fillet",
             DialogKind::Chamfer => "Chamfer",
             DialogKind::Shell => "Shell",
@@ -253,6 +261,10 @@ pub struct ExtrudeD {
     pub distance: Field,
     pub symmetric: bool,
     pub reverse: bool,
+    pub through_all: bool,
+    pub two_sided: bool,
+    pub distance2: Field,
+    pub start_offset: Field,
     pub draft: Field,
     pub op: Op,
     pub target: Option<BodyId>,
@@ -264,6 +276,45 @@ pub struct RevolveD {
     pub axis: usize,
     pub angle: Field,
     pub op: Op,
+}
+
+pub struct SweepD {
+    pub profile_sketch: Option<SketchId>,
+    pub profiles: ProfileSel,
+    pub path_sketch: Option<SketchId>,
+    pub op: Op,
+    pub target: Option<BodyId>,
+}
+
+pub struct LoftD {
+    pub sketches: Vec<SketchId>,
+    pub ruled: bool,
+    pub op: Op,
+    pub target: Option<BodyId>,
+}
+
+pub struct HoleD {
+    pub sketch: Option<SketchId>,
+    pub diameter: Field,
+    pub depth: Field,
+    pub through_all: bool,
+    pub reverse: bool,
+    /// 0 = Simple, 1 = Counterbore, 2 = Countersink.
+    pub style: usize,
+    pub cbore_dia: Field,
+    pub cbore_depth: Field,
+    pub csink_dia: Field,
+    pub csink_angle: Field,
+    pub target: Option<BodyId>,
+}
+
+pub struct ScaleD {
+    pub body: Option<BodyId>,
+    pub uniform: bool,
+    pub factor: Field,
+    pub y: Field,
+    pub z: Field,
+    pub about_center: bool,
 }
 
 pub struct ShellD {
@@ -363,6 +414,10 @@ pub struct MirrorD {
 pub enum Body {
     Extrude(ExtrudeD),
     Revolve(RevolveD),
+    Sweep(SweepD),
+    Loft(LoftD),
+    Hole(HoleD),
+    Scale(ScaleD),
     Fillet(fillet::FilletD),
     Shell(ShellD),
     DeleteFace(DeleteFaceD),
@@ -618,6 +673,10 @@ impl Dialog {
                 distance: Field::new("10"),
                 symmetric: false,
                 reverse: false,
+                through_all: false,
+                two_sided: false,
+                distance2: Field::new("0"),
+                start_offset: Field::new("0"),
                 draft: Field::new("0"),
                 op: if last_solid(model).is_some() {
                     Op::Join
@@ -634,6 +693,56 @@ impl Dialog {
                 axis: 1,
                 angle: Field::new("360"),
                 op: Op::NewBody,
+            }),
+            DialogKind::Sweep => {
+                let prof = last_sketch(d, true);
+                let path = d.sketches.iter().rev().find(|s| Some(s.id) != prof).map(|s| s.id);
+                Body::Sweep(SweepD {
+                    profile_sketch: prof,
+                    profiles: ProfileSel::All,
+                    path_sketch: path,
+                    op: Op::NewBody,
+                    target: sel_body(sel, model),
+                })
+            }
+            DialogKind::Loft => {
+                let sks: Vec<SketchId> = d
+                    .sketches
+                    .iter()
+                    .rev()
+                    .filter(|s| !s.sketch.profiles().profiles.is_empty())
+                    .take(2)
+                    .map(|s| s.id)
+                    .collect();
+                let mut sks = sks;
+                sks.reverse();
+                Body::Loft(LoftD {
+                    sketches: sks,
+                    ruled: false,
+                    op: Op::NewBody,
+                    target: sel_body(sel, model),
+                })
+            }
+            DialogKind::Hole => Body::Hole(HoleD {
+                sketch: d.sketches.last().map(|s| s.id),
+                diameter: Field::new("3.2"),
+                depth: Field::new("10"),
+                through_all: true,
+                reverse: false,
+                style: 0,
+                cbore_dia: Field::new("6"),
+                cbore_depth: Field::new("3"),
+                csink_dia: Field::new("6.5"),
+                csink_angle: Field::new("90"),
+                target: sel_body(sel, model).or(last_solid(model)),
+            }),
+            DialogKind::ScaleBody => Body::Scale(ScaleD {
+                body: sel_body(sel, model).or(last_solid(model)),
+                uniform: true,
+                factor: Field::new("1"),
+                y: Field::new("1"),
+                z: Field::new("1"),
+                about_center: true,
             }),
             DialogKind::Fillet | DialogKind::Chamfer => Body::Fillet(fillet::FilletD::new(
                 kind == DialogKind::Chamfer,
@@ -813,6 +922,7 @@ impl Dialog {
                 draft_deg,
                 op,
                 target,
+                ext,
             } => (
                 DialogKind::Extrude,
                 Body::Extrude(ExtrudeD {
@@ -823,6 +933,18 @@ impl Dialog {
                     distance: Field::from_expr(distance, None),
                     symmetric: *symmetric,
                     reverse: *reverse,
+                    through_all: ext.as_ref().is_some_and(|e| e.through_all),
+                    two_sided: ext.as_ref().and_then(|e| e.distance2.as_ref()).is_some(),
+                    distance2: ext
+                        .as_ref()
+                        .and_then(|e| e.distance2.as_ref())
+                        .map(|ex| Field::from_expr(ex, None))
+                        .unwrap_or_else(|| Field::new("0")),
+                    start_offset: ext
+                        .as_ref()
+                        .and_then(|e| e.start_offset.as_ref())
+                        .map(|ex| Field::from_expr(ex, None))
+                        .unwrap_or_else(|| Field::new("0")),
                     draft: Field::from_expr(draft_deg, None),
                     op: Op::from(*op),
                     target: *target,
@@ -846,6 +968,10 @@ impl Dialog {
                         distance: Field::from_expr(distance, None),
                         symmetric: false,
                         reverse: false,
+                        through_all: false,
+                        two_sided: false,
+                        distance2: Field::new("0"),
+                        start_offset: Field::new("0"),
                         draft: Field::new("0"),
                         op: Op::from(*op),
                         target: *target,
@@ -867,6 +993,63 @@ impl Dialog {
                     axis: AXES.iter().position(|a| a.1 == axis.dir).unwrap_or(1),
                     angle: Field::from_expr(angle_deg, None),
                     op: Op::from(*op),
+                }),
+            ),
+            FeatureKind::Sweep { profile_sketch, profiles, path_sketch, op, target } => (
+                DialogKind::Sweep,
+                Body::Sweep(SweepD {
+                    profile_sketch: Some(*profile_sketch),
+                    profiles: profiles.clone(),
+                    path_sketch: Some(*path_sketch),
+                    op: Op::from(*op),
+                    target: *target,
+                }),
+            ),
+            FeatureKind::Loft { sketches, ruled, op, target } => (
+                DialogKind::Loft,
+                Body::Loft(LoftD {
+                    sketches: sketches.clone(),
+                    ruled: *ruled,
+                    op: Op::from(*op),
+                    target: *target,
+                }),
+            ),
+            FeatureKind::Hole {
+                sketch,
+                diameter,
+                depth,
+                through_all,
+                reverse,
+                cbore_dia,
+                cbore_depth,
+                csink_dia,
+                csink_angle_deg,
+                target,
+            } => (
+                DialogKind::Hole,
+                Body::Hole(HoleD {
+                    sketch: Some(*sketch),
+                    diameter: Field::from_expr(diameter, None),
+                    depth: Field::from_expr(depth, None),
+                    through_all: *through_all,
+                    reverse: *reverse,
+                    style: if cbore_dia.is_some() { 1 } else if csink_dia.is_some() { 2 } else { 0 },
+                    cbore_dia: cbore_dia.as_ref().map(|e| Field::from_expr(e, None)).unwrap_or_else(|| Field::new("6")),
+                    cbore_depth: cbore_depth.as_ref().map(|e| Field::from_expr(e, None)).unwrap_or_else(|| Field::new("3")),
+                    csink_dia: csink_dia.as_ref().map(|e| Field::from_expr(e, None)).unwrap_or_else(|| Field::new("6.5")),
+                    csink_angle: csink_angle_deg.as_ref().map(|e| Field::from_expr(e, None)).unwrap_or_else(|| Field::new("90")),
+                    target: *target,
+                }),
+            ),
+            FeatureKind::ScaleBody { body, factor, y, z, about_center } => (
+                DialogKind::ScaleBody,
+                Body::Scale(ScaleD {
+                    body: *body,
+                    uniform: y.is_none() && z.is_none(),
+                    factor: Field::from_expr(factor, None),
+                    y: y.as_ref().map(|e| Field::from_expr(e, None)).unwrap_or_else(|| Field::from_expr(factor, None)),
+                    z: z.as_ref().map(|e| Field::from_expr(e, None)).unwrap_or_else(|| Field::from_expr(factor, None)),
+                    about_center: *about_center,
                 }),
             ),
             FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } => (
@@ -1172,10 +1355,29 @@ impl Dialog {
                     });
                 }
                 // negative distance on a non-symmetric extrude runs |distance| the other way
-                let back = neg && !e.symmetric;
-                if (e.auto || back) && v.is_some_and(|v| v.abs() < EXTRUDE_DEAD) {
+                let back = !e.through_all && neg && !e.symmetric;
+                if !e.through_all && (e.auto || back) && v.is_some_and(|v| v.abs() < EXTRUDE_DEAD) {
                     return Err("distance is too small".into());
                 }
+                let start_off = {
+                    let t = e.start_offset.text.trim();
+                    if t.is_empty() || t == "0" { None } else { Some(e.start_offset.expr(None)) }
+                };
+                let dist2 = if e.two_sided && !e.symmetric && !e.through_all {
+                    let t = e.distance2.text.trim();
+                    if t.is_empty() || t == "0" { None } else { Some(e.distance2.expr(None)) }
+                } else {
+                    None
+                };
+                let ext = if e.through_all || dist2.is_some() || start_off.is_some() {
+                    Some(easycad_model::feature::ExtrudeExt {
+                        through_all: e.through_all,
+                        distance2: dist2,
+                        start_offset: start_off,
+                    })
+                } else {
+                    None
+                };
                 one(FeatureKind::Extrude {
                     sketch: e.sketch.ok_or("pick a sketch with a closed profile")?,
                     profiles: region_sel(&e.profiles)?,
@@ -1185,6 +1387,7 @@ impl Dialog {
                     draft_deg: e.draft.expr(None),
                     op: op.to(),
                     target: if op == Op::NewBody { None } else { e.target },
+                    ext,
                 })
             }
             Body::Revolve(r) => one(FeatureKind::Revolve {
@@ -1197,6 +1400,43 @@ impl Dialog {
                 angle_deg: r.angle.expr(None),
                 op: r.op.to(),
                 target: None,
+            }),
+            Body::Sweep(s) => one(FeatureKind::Sweep {
+                profile_sketch: s.profile_sketch.ok_or("pick a profile sketch")?,
+                profiles: region_sel(&s.profiles)?,
+                path_sketch: s.path_sketch.ok_or("pick a path sketch")?,
+                op: s.op.to(),
+                target: if s.op == Op::NewBody { None } else { s.target },
+            }),
+            Body::Loft(l) => {
+                if l.sketches.len() < 2 {
+                    return Err("pick at least two sketches to loft between".into());
+                }
+                one(FeatureKind::Loft {
+                    sketches: l.sketches.clone(),
+                    ruled: l.ruled,
+                    op: l.op.to(),
+                    target: if l.op == Op::NewBody { None } else { l.target },
+                })
+            }
+            Body::Hole(h) => one(FeatureKind::Hole {
+                sketch: h.sketch.ok_or("pick a sketch with hole center points")?,
+                diameter: h.diameter.expr(None),
+                depth: h.depth.expr(None),
+                through_all: h.through_all,
+                reverse: h.reverse,
+                cbore_dia: (h.style == 1).then(|| h.cbore_dia.expr(None)),
+                cbore_depth: (h.style == 1).then(|| h.cbore_depth.expr(None)),
+                csink_dia: (h.style == 2).then(|| h.csink_dia.expr(None)),
+                csink_angle_deg: (h.style == 2).then(|| h.csink_angle.expr(None)),
+                target: h.target,
+            }),
+            Body::Scale(s) => one(FeatureKind::ScaleBody {
+                body: s.body,
+                factor: s.factor.expr(None),
+                y: (!s.uniform).then(|| s.y.expr(None)),
+                z: (!s.uniform).then(|| s.z.expr(None)),
+                about_center: s.about_center,
             }),
             Body::Fillet(f) => f.build(cx, self.editing, &self.name),
             Body::Shell(s) => {
@@ -1607,55 +1847,83 @@ impl Dialog {
                     }
                     ch |= region_row(ui, e.sketch, &mut e.profiles, cx);
                 }
-                ch |= e.distance.row(ui, id.with("d"), "Distance", env);
+                if !e.through_all {
+                    ch |= e.distance.row(ui, id.with("d"), if e.two_sided { "Distance 1" } else { "Distance" }, env);
+                }
+                if e.two_sided && !e.symmetric && !e.through_all && e.face.is_none() {
+                    ch |= e.distance2.row(ui, id.with("d2"), "Distance 2", env);
+                }
                 let dist_val = crate::widgets::eval(&e.distance.text, &crate::adapters::values(cx.data)).ok();
                 let live = e.live_op(dist_val);
                 // Quick distance nudges & direction toggle
-                ui.horizontal(|ui| {
-                    let step = if ui.input(|i| i.modifiers.shift) { 5.0 } else { 1.0 };
-                    ui.label(RichText::new("Nudge").size(11.0).color(theme::TEXT_MUTED));
-                    for (lbl, delta) in [("−", -step), ("+", step)] {
-                        if ui
-                            .small_button(lbl)
-                            .on_hover_text("Adjust distance by 1 mm (Shift: 5 mm)")
-                            .clicked()
-                        {
-                            let next = dist_val.unwrap_or(0.0) + delta;
-                            e.distance.text = fmt(next);
-                            ch = true;
-                        }
-                    }
-                    if e.face.is_none() && !e.symmetric {
-                        if ui
-                            .small_button("⇄ Flip")
-                            .on_hover_text("Flip extrude direction")
-                            .clicked()
-                        {
-                            e.reverse = !e.reverse;
-                            ch = true;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Drag arrow in view").size(10.5).color(theme::TEXT_MUTED));
-                    });
-                });
-                if e.face.is_none() {
+                if !e.through_all {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Direction").size(12.0).color(theme::TEXT_DIM));
-                        for (label, sym, rev) in [
-                            ("One side", false, false),
-                            ("Symmetric", true, false),
-                            ("Flip", false, true),
-                        ] {
-                            if widgets::pill(ui, label, e.symmetric == sym && e.reverse == rev)
+                        let step = if ui.input(|i| i.modifiers.shift) { 5.0 } else { 1.0 };
+                        ui.label(RichText::new("Nudge").size(11.0).color(theme::TEXT_MUTED));
+                        for (lbl, delta) in [("−", -step), ("+", step)] {
+                            if ui
+                                .small_button(lbl)
+                                .on_hover_text("Adjust distance by 1 mm (Shift: 5 mm)")
                                 .clicked()
                             {
-                                e.symmetric = sym;
-                                e.reverse = rev;
+                                let next = dist_val.unwrap_or(0.0) + delta;
+                                e.distance.text = fmt(next);
                                 ch = true;
                             }
                         }
+                        if e.face.is_none() && !e.symmetric {
+                            if ui
+                                .small_button("⇄ Flip")
+                                .on_hover_text("Flip extrude direction")
+                                .clicked()
+                            {
+                                e.reverse = !e.reverse;
+                                ch = true;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new("Drag arrow in view").size(10.5).color(theme::TEXT_MUTED));
+                        });
                     });
+                }
+                if e.face.is_none() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Extent").size(12.0).color(theme::TEXT_DIM));
+                        if widgets::pill(ui, "One side", !e.symmetric && !e.two_sided && !e.through_all).clicked() {
+                            e.symmetric = false;
+                            e.two_sided = false;
+                            e.through_all = false;
+                            ch = true;
+                        }
+                        if widgets::pill(ui, "Symmetric", e.symmetric && !e.through_all).clicked() {
+                            e.symmetric = true;
+                            e.two_sided = false;
+                            e.through_all = false;
+                            ch = true;
+                        }
+                        if widgets::pill(ui, "Two-sided", e.two_sided && !e.through_all).clicked() {
+                            e.symmetric = false;
+                            e.two_sided = true;
+                            e.through_all = false;
+                            if e.distance2.text.trim() == "0" {
+                                e.distance2.text = "5".into();
+                            }
+                            ch = true;
+                        }
+                        if widgets::pill(ui, "Through all", e.through_all).clicked() {
+                            e.through_all = !e.through_all;
+                            if e.through_all {
+                                e.symmetric = false;
+                                e.two_sided = false;
+                            }
+                            ch = true;
+                        }
+                        if e.through_all && ui.small_button("⇄ Flip").clicked() {
+                            e.reverse = !e.reverse;
+                            ch = true;
+                        }
+                    });
+                    ch |= e.start_offset.row(ui, id.with("so"), "Start offset", env);
                     ch |= e.draft.row(ui, id.with("dr"), "Taper angle", env);
                 }
                 let mut shown = live;
@@ -1693,6 +1961,97 @@ impl Dialog {
                 });
                 ch |= r.angle.row(ui, id.with("a"), "Angle", env);
                 ch |= op_row(ui, &mut r.op);
+            }
+            Body::Sweep(s) => {
+                let before = s.profile_sketch;
+                ch |= sketch_combo(ui, id.with("swp"), &mut s.profile_sketch, &sketches);
+                if s.profile_sketch != before {
+                    s.profiles = ProfileSel::All;
+                }
+                ch |= region_row(ui, s.profile_sketch, &mut s.profiles, cx);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Path").size(12.0).color(theme::TEXT_DIM));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let name = s
+                            .path_sketch
+                            .and_then(|c| sketches.iter().find(|x| x.0 == c))
+                            .map(|x| x.1.clone())
+                            .unwrap_or_else(|| "pick path sketch".into());
+                        egui::ComboBox::from_id_salt(id.with("swpath"))
+                            .selected_text(name)
+                            .width(170.0)
+                            .show_ui(ui, |ui| {
+                                for (sid, n) in &sketches {
+                                    if ui.selectable_value(&mut s.path_sketch, Some(*sid), n).changed() {
+                                        ch = true;
+                                    }
+                                }
+                            });
+                    });
+                });
+                ch |= op_row(ui, &mut s.op);
+                if s.op != Op::NewBody {
+                    ch |= body_combo(ui, id.with("swt"), &mut s.target, &solids, "last solid");
+                }
+            }
+            Body::Loft(l) => {
+                ui.label(RichText::new("Section sketches (in order):").size(12.0).color(theme::TEXT_DIM));
+                for (sid, n) in &sketches {
+                    let mut picked = l.sketches.contains(sid);
+                    if ui.checkbox(&mut picked, n).changed() {
+                        if picked {
+                            l.sketches.push(*sid);
+                        } else {
+                            l.sketches.retain(|x| x != sid);
+                        }
+                        ch = true;
+                    }
+                }
+                ch |= ui.checkbox(&mut l.ruled, "Ruled (straight transitions)").changed();
+                ch |= op_row(ui, &mut l.op);
+                if l.op != Op::NewBody {
+                    ch |= body_combo(ui, id.with("lt"), &mut l.target, &solids, "last solid");
+                }
+            }
+            Body::Hole(h) => {
+                ch |= sketch_combo(ui, id.with("hsk"), &mut h.sketch, &sketches);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Style").size(12.0).color(theme::TEXT_DIM));
+                    for (i, lbl) in [(0, "Simple"), (1, "Counterbore"), (2, "Countersink")] {
+                        if widgets::pill(ui, lbl, h.style == i).clicked() {
+                            h.style = i;
+                            ch = true;
+                        }
+                    }
+                });
+                ch |= h.diameter.row(ui, id.with("hd"), "Diameter", env);
+                ui.horizontal(|ui| {
+                    ch |= ui.checkbox(&mut h.through_all, "Through all").changed();
+                    ch |= ui.checkbox(&mut h.reverse, "Flip").changed();
+                });
+                if !h.through_all {
+                    ch |= h.depth.row(ui, id.with("hdep"), "Depth", env);
+                }
+                if h.style == 1 {
+                    ch |= h.cbore_dia.row(ui, id.with("cbd"), "C'bore dia", env);
+                    ch |= h.cbore_depth.row(ui, id.with("cbh"), "C'bore depth", env);
+                } else if h.style == 2 {
+                    ch |= h.csink_dia.row(ui, id.with("csd"), "C'sink dia", env);
+                    ch |= h.csink_angle.row(ui, id.with("csa"), "C'sink angle", env);
+                }
+                ch |= body_combo(ui, id.with("ht"), &mut h.target, &solids, "last solid");
+            }
+            Body::Scale(s) => {
+                ch |= body_combo(ui, id.with("scb"), &mut s.body, &solids, "last solid");
+                ch |= ui.checkbox(&mut s.uniform, "Uniform scale").changed();
+                if s.uniform {
+                    ch |= s.factor.row(ui, id.with("scf"), "Factor", env);
+                } else {
+                    ch |= s.factor.row(ui, id.with("scx"), "Scale X", env);
+                    ch |= s.y.row(ui, id.with("scy"), "Scale Y", env);
+                    ch |= s.z.row(ui, id.with("scz"), "Scale Z", env);
+                }
+                ch |= ui.checkbox(&mut s.about_center, "About body center").changed();
             }
             Body::Fillet(f) => {
                 let (c, e) = f.ui(ui, id, cx);

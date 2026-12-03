@@ -91,7 +91,7 @@ fn random_enclosures_never_crash_and_stay_valid() {
         let outer = doc.add_sketch(outer);
         let body = BodyId::of(doc.add_feature(
             "Body",
-            FeatureKind::Extrude { sketch: outer, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: rng.f(0.0, 2.0).into(), op: BoolOp::NewBody, target: None },
+            FeatureKind::Extrude { sketch: outer, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: rng.f(0.0, 2.0).into(), op: BoolOp::NewBody, target: None, ext: None },
         ));
         let mut inner = Sketch::new("I", Plane::XY.offset(wall));
         let ri = r - wall;
@@ -103,7 +103,7 @@ fn random_enclosures_never_crash_and_stay_valid() {
         let inner = doc.add_sketch(inner);
         doc.add_feature(
             "Cavity",
-            FeatureKind::Extrude { sketch: inner, profiles: ProfileSel::All, distance: (h - 2.0 * wall).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body) },
+            FeatureKind::Extrude { sketch: inner, profiles: ProfileSel::All, distance: (h - 2.0 * wall).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body), ext: None },
         );
         let n = (rng.next() % 4) as usize;
         let pts: Vec<DVec2> = (0..n).map(|_| DVec2::new(rng.f(-w / 2.0, w / 2.0), rng.f(-d / 2.0, d / 2.0))).collect();
@@ -232,7 +232,7 @@ fn realistic_joint_refusal_rate() {
         let outer = doc.add_sketch(outer);
         let body = BodyId::of(doc.add_feature(
             "Body",
-            FeatureKind::Extrude { sketch: outer, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: rng.f(0.0, 1.5).into(), op: BoolOp::NewBody, target: None },
+            FeatureKind::Extrude { sketch: outer, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: rng.f(0.0, 1.5).into(), op: BoolOp::NewBody, target: None, ext: None },
         ));
         let mut inner = Sketch::new("I", Plane::XY.offset(wall));
         let ri = r - wall;
@@ -244,7 +244,7 @@ fn realistic_joint_refusal_rate() {
         let inner = doc.add_sketch(inner);
         doc.add_feature(
             "Cavity",
-            FeatureKind::Extrude { sketch: inner, profiles: ProfileSel::All, distance: (h - 2.0 * wall).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body) },
+            FeatureKind::Extrude { sketch: inner, profiles: ProfileSel::All, distance: (h - 2.0 * wall).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body), ext: None },
         );
         // corner bosses, inset from the walls (sometimes merged into them)
         let od = rng.f(5.0, 8.0);

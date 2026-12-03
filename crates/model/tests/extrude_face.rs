@@ -19,7 +19,7 @@ fn cylinder() -> (Document, BodyId) {
     let s = doc.add_sketch(s);
     let f = doc.add_feature(
         "Cyl",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: H.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: H.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     (doc, BodyId::of(f))
 }
@@ -74,7 +74,7 @@ fn cut_targets_the_faced_body_not_the_last_one() {
     let s = doc.add_sketch(s);
     let other = doc.add_feature(
         "Box",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     let other = BodyId::of(other);
     let (v0, o0) = (vol(&mut doc, body), vol(&mut doc, other));

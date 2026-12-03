@@ -421,6 +421,38 @@ impl Shape {
         wrap(raw::revolve(self.r(), v3(axis_origin), v3(axis_dir), angle_deg.to_radians()))
     }
 
+    /// Build an open or closed wire from 3D edges (e.g. a sweep path or loft section).
+    pub fn wire_from_edges(edges: &[Edge]) -> Result<Shape> {
+        let z = raw::V3::default();
+        let specs: Vec<raw::EdgeSpec> = edges
+            .iter()
+            .map(|e| match *e {
+                Edge::Line(a, b) => raw::EdgeSpec { kind: 0, loop_id: 0, p0: v3(a), p1: v3(b), p2: z, radius: 0.0 },
+                Edge::Arc3(a, m, b) => raw::EdgeSpec { kind: 1, loop_id: 0, p0: v3(a), p1: v3(m), p2: v3(b), radius: 0.0 },
+                Edge::Circle { center, normal, radius } => {
+                    raw::EdgeSpec { kind: 2, loop_id: 0, p0: v3(center), p1: v3(normal), p2: z, radius }
+                }
+            })
+            .collect();
+        wrap(raw::wire_from_edges(&specs))
+    }
+
+    /// Sweep this profile (face or wire) along a path wire.
+    pub fn sweep(&self, spine: &Shape) -> Result<Shape> {
+        wrap(raw::sweep(self.r(), spine.r()))
+    }
+
+    /// Solid loft through 2 or more section wires (or faces whose outer wire is used).
+    pub fn loft(sections: &[&Shape], ruled: bool) -> Result<Shape> {
+        let c = Shape::compound(sections)?;
+        wrap(raw::loft(c.r(), ruled))
+    }
+
+    /// Scale about `center` by `(fx, fy, fz)` (uniform when all three are equal).
+    pub fn scaled(&self, center: DVec3, factor: DVec3) -> Result<Shape> {
+        wrap(raw::scale_shape(self.r(), v3(center), factor.x, factor.y, factor.z))
+    }
+
     // ------------------------------------------------------------ booleans
 
     pub fn fuse(&self, other: &Shape) -> Result<Shape> {

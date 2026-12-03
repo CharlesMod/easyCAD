@@ -28,7 +28,7 @@ fn dressed(chamfer: bool, edges: Vec<EdgeSelector>) -> (Document, BodyId, Featur
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let kind = if chamfer {
         FeatureKind::Chamfer { body: None, edges, distance: 1.0.into(), auto_reduce: false, sets: Vec::new(), skipped: Vec::new() }

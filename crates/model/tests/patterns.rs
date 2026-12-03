@@ -18,7 +18,7 @@ fn plate(doc: &mut Document, size: DVec2, t: f64) -> BodyId {
     let s = doc.add_sketch(s);
     BodyId::of(doc.add_feature(
         "Plate",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: t.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: t.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ))
 }
 
@@ -98,7 +98,7 @@ fn patterned_holes_get_fits_and_teardrops() {
     let h = doc.add_sketch(h);
     let hole = doc.add_feature(
         "Hole",
-        FeatureKind::Extrude { sketch: h, profiles: ProfileSel::All, distance: 30.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(p) },
+        FeatureKind::Extrude { sketch: h, profiles: ProfileSel::All, distance: 30.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(p), ext: None },
     );
     doc.add_feature("Holes", FeatureKind::Pattern { source: PatternSource::Features(vec![hole]), kind: PatternKind::Linear { dir: DVec3::X, spacing: 20.0.into(), count: Expr::from(3) } });
     let out = doc.regenerate();
@@ -171,7 +171,7 @@ fn mirrored_chamfer_and_draft_follow_the_copy() {
     let mut s = Sketch::new("B", Plane::XY.offset(3.0));
     s.rect(DVec2::new(-30.0, -5.0), DVec2::new(-20.0, 5.0));
     let s = d.add_sketch(s);
-    let block = d.add_feature("Block", FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 10.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Join, target: Some(p) });
+    let block = d.add_feature("Block", FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 10.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Join, target: Some(p), ext: None });
     let face = FaceSelector::Hint { centroid: DVec3::new(-30.0, 0.0, 8.0), normal: DVec3::NEG_X, kind: None };
     let dr = d.add_feature("Draft", FeatureKind::Draft { body: Some(p), faces: vec![face], neutral: Plane::XY.offset(3.0), pull: DVec3::Z, angle_deg: 5.0.into(), offset: 0.0.into() });
     let v1 = vol(&mut d, p);

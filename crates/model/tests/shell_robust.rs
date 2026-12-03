@@ -18,7 +18,7 @@ fn extrude(doc: &mut Document, name: &str, z: f64, w: f64, r: f64, h: f64, draft
     let s = doc.add_sketch(s);
     doc.add_feature(
         name,
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: draft.into(), op, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: h.into(), symmetric: false, reverse: false, draft_deg: draft.into(), op, target: None, ext: None },
     )
 }
 

@@ -667,7 +667,7 @@ pub fn build(board: &Board, s: &Settings) -> Result<Document, String> {
             draft_deg: if molded { "draft".into() } else { "0".into() },
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let base = BodyId::of(ext);
     // 3. round the top edges
@@ -784,7 +784,7 @@ pub fn build(board: &Board, s: &Settings) -> Result<Document, String> {
                     draft_deg: "0".into(),
                     op: BoolOp::Cut,
                     target: Some(base),
-                },
+                 ext: None },
             );
         }
         // with hooks the fill is an island just inside the board's edge; else it
@@ -804,7 +804,7 @@ pub fn build(board: &Board, s: &Settings) -> Result<Document, String> {
                 draft_deg: "0".into(),
                 op: BoolOp::Join,
                 target: Some(base),
-            },
+             ext: None },
         );
         // pockets: the parts on the board's top that stay inside, neighbours merged
         let top_z = board.bottom_z + board.thickness;
@@ -870,7 +870,7 @@ pub fn build(board: &Board, s: &Settings) -> Result<Document, String> {
                     draft_deg: "0".into(),
                     op: BoolOp::Cut,
                     target: Some(base),
-                },
+                 ext: None },
             );
         }
     }
@@ -903,7 +903,7 @@ pub fn build(board: &Board, s: &Settings) -> Result<Document, String> {
                     draft_deg: "0".into(),
                     op: BoolOp::Cut,
                     target: Some(base),
-                },
+                 ext: None },
             );
         }
     }

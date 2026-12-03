@@ -2062,7 +2062,7 @@ mod tests {
                 draft_deg: 0.0.into(),
                 op: BoolOp::NewBody,
                 target: None,
-            },
+             ext: None },
         );
         let mut wk = Worker::spawn(|| {});
         wk.submit(Purpose::Model, doc.data.clone(), doc.blobs.clone(), doc.library.clone(), vec![]);

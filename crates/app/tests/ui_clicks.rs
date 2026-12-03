@@ -592,7 +592,7 @@ fn finished_sketch_is_drawn_in_3d_until_an_extrude_consumes_it() {
     // an extrude consumes it: hidden by default
     h.state_mut().doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     h.run_steps(3);
     assert!(!has(h.state(), sid), "consumed sketch hidden");
@@ -792,7 +792,7 @@ fn plane_pick_on_a_box_top_face_sketches_on_that_face() {
     let sid = doc.add_sketch(s);
     doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     let mut h = harness(doc);
     top_view(&mut h);
@@ -890,7 +890,7 @@ fn box_doc() -> easycad_model::document::Document {
     let sid = doc.add_sketch(s);
     doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     doc
 }
@@ -1201,7 +1201,7 @@ fn cylinder_doc() -> easycad_model::document::Document {
     let sid = doc.add_sketch(s);
     doc.add_feature(
         "Cyl",
-        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     doc
 }
@@ -1356,7 +1356,7 @@ mod hist {
         let mut s = Sketch::new("S1", easycad_model::geom::Plane::XY);
         s.rect(glam::DVec2::new(-30.0, -20.0), glam::DVec2::new(30.0, 20.0));
         let sid = doc.add_sketch(s);
-        let k = |sk, op, target| FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op, target };
+        let k = |sk, op, target| FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op, target, ext: None };
         let a = doc.add_feature("Block", k(sid, BoolOp::NewBody, None));
         let mut s2 = Sketch::new("S2", easycad_model::geom::Plane::XY);
         s2.rect(glam::DVec2::new(100.0, 100.0), glam::DVec2::new(120.0, 120.0));
@@ -2223,7 +2223,7 @@ fn dialog_sketch_is_drawn_while_extrude_dialog_is_open() {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let mut h = harness(doc);
     h.run_steps(3);
@@ -2433,7 +2433,7 @@ fn play_positions_until_the_view_moves() {
     let s = doc.add_sketch(s);
     let pile = BodyId::of(doc.add_feature(
         "Pile",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     let ids = doc
         .edit("positions", |d| {
@@ -2534,7 +2534,7 @@ fn sketch_on_flat_face_auto_projects_and_can_be_removed() {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let mut h = harness(doc);
     top_view(&mut h);
@@ -2585,7 +2585,7 @@ fn inspect_tool_measures_3d_edges_and_surfaces() {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     let mut h = harness(doc);
     // Open Inspect via I (single-part doc)

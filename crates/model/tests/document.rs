@@ -31,7 +31,7 @@ fn block_doc() -> (Document, BodyId, FeatureId) {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     );
     doc.add_feature(
         "Round",
@@ -189,7 +189,7 @@ fn revolve_draft_chamfer_circular_pattern() {
     let s = doc.add_sketch(s);
     let blk = doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 10.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 10.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     );
     let blk = BodyId::of(blk);
     doc.add_feature(
@@ -218,7 +218,7 @@ fn revolve_draft_chamfer_circular_pattern() {
     let s = doc.add_sketch(s);
     let peg = doc.add_feature(
         "Peg",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 3.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Join, target: Some(BodyId::of(tube)) },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 3.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Join, target: Some(BodyId::of(tube)), ext: None },
     );
     let pat = doc.add_feature(
         "Pegs",

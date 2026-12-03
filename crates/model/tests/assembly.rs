@@ -18,7 +18,7 @@ fn block(doc: &mut Document, comp: ComponentId, name: &str, size: (&str, &str, &
     doc.add_feature_in(
         comp,
         name,
-        FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: size.2.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: size.2.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     )
     .unwrap()
 }
@@ -145,13 +145,13 @@ fn base_lid_doc() -> (Document, [ComponentId; 3], [OccurrenceId; 3], FeatureId) 
     s.rounded_rect(DVec2::ZERO, "w", "d", "1", (60.0, 40.0, 1.0));
     let sk = doc.add_sketch_in(base, s).unwrap();
     let body = BodyId::of(
-        doc.add_feature_in(base, "Body", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "h".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None })
+        doc.add_feature_in(base, "Body", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "h".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None })
             .unwrap(),
     );
     let mut s = Sketch::new("Cavity", Plane::XY.offset(2.0));
     s.rounded_rect(DVec2::ZERO, "w - 2*wall", "d - 2*wall", "0.5", (56.0, 36.0, 0.5));
     let sk = doc.add_sketch_in(base, s).unwrap();
-    doc.add_feature_in(base, "Cavity", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "h".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body) })
+    doc.add_feature_in(base, "Cavity", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "h".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body), ext: None })
         .unwrap();
 
     let lid = doc.add_component("Lid");
@@ -159,13 +159,13 @@ fn base_lid_doc() -> (Document, [ComponentId; 3], [OccurrenceId; 3], FeatureId) 
     s.rounded_rect(DVec2::ZERO, "w", "d", "1", (60.0, 40.0, 1.0));
     let sk = doc.add_sketch_in(lid, s).unwrap();
     let plate = BodyId::of(
-        doc.add_feature_in(lid, "Plate", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "2".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None })
+        doc.add_feature_in(lid, "Plate", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "2".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None })
             .unwrap(),
     );
     let mut s = Sketch::new("Plug", Plane::XY.offset(15.0));
     s.rounded_rect(DVec2::ZERO, "w", "d", "1", (60.0, 40.0, 1.0));
     let sk = doc.add_sketch_in(lid, s).unwrap();
-    doc.add_feature_in(lid, "Plug", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "5".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Join, target: Some(plate) })
+    doc.add_feature_in(lid, "Plug", FeatureKind::Extrude { sketch: sk, profiles: ProfileSel::All, distance: "5".into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Join, target: Some(plate), ext: None })
         .unwrap();
 
     let board = doc.add_component("Board");
@@ -948,7 +948,7 @@ fn interference_between_bodies_of_one_part() {
         let mut sk = Sketch::new(name, Plane::XY);
         sk.rect(DVec2::new(x, 0.0), DVec2::new(x + 10.0, 10.0));
         let s = doc.add_sketch(sk);
-        doc.add_feature(name, FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: "10".into(), symmetric: false, reverse: false, draft_deg: "0".into(), op: BoolOp::NewBody, target: None });
+        doc.add_feature(name, FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: "10".into(), symmetric: false, reverse: false, draft_deg: "0".into(), op: BoolOp::NewBody, target: None, ext: None });
     }
     let r = AssemblyResult::flat(doc.regenerate().clone());
     assert_eq!(r.instances.len(), 3);

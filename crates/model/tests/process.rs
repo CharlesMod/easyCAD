@@ -56,7 +56,7 @@ fn holed_block() -> (Document, BodyId) {
     let s = doc.add_sketch(s);
     let b = BodyId::of(doc.add_feature(
         "Block",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 20.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     let mut hx = Sketch::new("HX", Plane::YZ.offset(-15.0));
     hx.circle(DVec2::new(-4.0, 10.0), 2.5); // YZ plane: local x = Y, local y = Z
@@ -66,7 +66,7 @@ fn holed_block() -> (Document, BodyId) {
         let id = doc.add_sketch(sk);
         doc.add_feature(
             name,
-            FeatureKind::Extrude { sketch: id, profiles: ProfileSel::All, distance: 40.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(b) },
+            FeatureKind::Extrude { sketch: id, profiles: ProfileSel::All, distance: 40.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(b), ext: None },
         );
     }
     (doc, b)
@@ -141,7 +141,7 @@ fn profile_switch_invalidates_cache_and_fits_apply() {
     let s = doc.add_sketch(s);
     let b = BodyId::of(doc.add_feature(
         "Plate",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 3.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 3.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     doc.add_feature(
         "Boss",

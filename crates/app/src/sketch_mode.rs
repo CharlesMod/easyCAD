@@ -26,26 +26,38 @@ pub enum Tool {
     Select,
     Line,
     Rect,
+    CenterRect,
     Circle,
     Arc,
+    Arc3,
+    Slot,
+    Polygon,
     Fillet,
     Offset,
     Project,
     Trim,
+    Extend,
+    Mirror,
     Dimension,
 }
 
 const CONSTRUCTION_HINT: &str = "Construction lines: with entities selected, toggles them; with nothing selected, new geometry is drawn as construction (dashed, never a profile)";
 
-pub const TOOLS: [(Tool, &str, &str); 9] = [
+pub const TOOLS: [(Tool, &str, &str); 15] = [
     (Tool::Line, "Line", "L"),
     (Tool::Rect, "Rectangle", "R"),
+    (Tool::CenterRect, "Center rect", ""),
     (Tool::Circle, "Circle", "C"),
     (Tool::Arc, "Arc", "A"),
+    (Tool::Arc3, "3-pt Arc", ""),
+    (Tool::Slot, "Slot", ""),
+    (Tool::Polygon, "Polygon", ""),
     (Tool::Fillet, "Fillet", "F"),
     (Tool::Offset, "Offset", "O"),
     (Tool::Project, "Project", "P"),
     (Tool::Trim, "Trim", "T"),
+    (Tool::Extend, "Extend", ""),
+    (Tool::Mirror, "Mirror", ""),
     (Tool::Dimension, "Dimension", "D"),
 ];
 
@@ -55,12 +67,18 @@ impl Tool {
             Tool::Select => "Select · drag points · Delete removes · Esc clears",
             Tool::Line => "Line · click start point · type length",
             Tool::Rect => "Rectangle · click first corner · type W, Tab, H",
+            Tool::CenterRect => "Center rectangle · click center, then corner",
             Tool::Circle => "Circle · click center · type diameter",
             Tool::Arc => "Arc · click center, start, then end (CCW)",
+            Tool::Arc3 => "3-point arc · click start, end, then a point on the arc",
+            Tool::Slot => "Slot · click center 1, center 2, then width/radius point",
+            Tool::Polygon => "Polygon · click center, then a vertex (adjust sides in toolbar)",
             Tool::Fillet => "Sketch fillet · pick a corner · type radius",
             Tool::Offset => "Offset · pick a loop · type distance (=clearance + wall)",
             Tool::Project => "Project · pick body edges (grey) to bring them in as profile geometry (X makes them construction)",
             Tool::Trim => "Trim · hover a segment to preview, click to cut",
+            Tool::Extend => "Extend · click near the end of a line to extend it to the next curve",
+            Tool::Mirror => "Mirror · select entities first, then click a line as the mirror axis",
             Tool::Dimension => "Dimension · pick points / centres / midpoints / lines / circles (two, or one), place, then type",
         }
     }
@@ -195,6 +213,8 @@ pub struct SketchSession {
     /// Construction mode (X with nothing selected): new lines, rectangles, circles
     /// and arcs are made as construction geometry.
     pub construction_mode: bool,
+    /// Number of sides for the Polygon tool (3..=12, default 6 for hex).
+    pub poly_sides: usize,
     pub dim_target: Option<Vec<Sel>>,
     /// Two points are picked: the cursor's side picks the orientation, a click places.
     pub dim_pending: bool,
@@ -299,6 +319,7 @@ impl SketchSession {
             alt_held: false,
             shift_held: false,
             construction_mode: false,
+            poly_sides: 6,
             slice: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2445,6 +2466,18 @@ fn right_panel(s: &mut SketchSession, ui: &mut Ui) -> bool {
                 }
             }
         });
+    if s.tool == Tool::Polygon {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sides").size(12.0).color(theme::TEXT_DIM));
+            if ui.small_button("−").clicked() && s.poly_sides > 3 {
+                s.poly_sides -= 1;
+            }
+            ui.label(RichText::new(format!("{}", s.poly_sides)).size(12.0).color(theme::TEXT_STRONG));
+            if ui.small_button("+").clicked() && s.poly_sides < 12 {
+                s.poly_sides += 1;
+            }
+        });
+    }
     let on = s.construction_mode;
     let label = if on { "Construction: on" } else { "Construction" };
     let r = ui.add_sized(
@@ -2626,7 +2659,10 @@ fn canvas(s: &mut SketchSession, ui: &mut Ui) -> bool {
     if !typing {
         ui.input_mut(|i| {
             for (t, _, k) in TOOLS {
-                let key = egui::Key::from_name(k).unwrap();
+                if k.is_empty() {
+                    continue;
+                }
+                let Some(key) = egui::Key::from_name(k) else { continue };
                 if i.consume_key(egui::Modifiers::NONE, key) && s.input.is_none() {
                     s.tool = t;
                     s.clicks.clear();
@@ -2929,6 +2965,62 @@ fn click_tool(s: &mut SketchSession, rect: Rect, hp: Pos2, additive: bool) {
                 s.clicks.push(snapped);
             }
         }
+        Tool::CenterRect => {
+            if let Some(c) = s.clicks.first().cloned() {
+                s.push_undo();
+                let half = (snapped.0 - c.0).abs();
+                let (lo, hi) = (c.0 - half, c.0 + half);
+                let n0 = s.sketch.entities.len();
+                let _ = s.sketch.rect(lo, hi);
+                if s.construction_mode {
+                    for e in &mut s.sketch.entities[n0..] {
+                        e.construction = true;
+                    }
+                }
+                s.entity_layer.resize(s.sketch.entities.len(), None);
+                s.clicks.clear();
+                s.resolve();
+            } else {
+                s.clicks.push(snapped);
+            }
+        }
+        Tool::Slot => {
+            s.clicks.push(snapped);
+            if s.clicks.len() == 3 {
+                let (c1, c2, p) = (s.clicks[0].0, s.clicks[1].0, s.clicks[2].0);
+                let r = seg_dist(p, c1, c2).max(0.25);
+                s.push_undo();
+                s.sketch.add_slot(c1, c2, r, s.construction_mode);
+                s.entity_layer.resize(s.sketch.entities.len(), None);
+                s.clicks.clear();
+                s.resolve();
+            }
+        }
+        Tool::Polygon => {
+            if let Some(c) = s.clicks.first().cloned() {
+                s.push_undo();
+                s.sketch.add_polygon(c.0, snapped.0, s.poly_sides, s.construction_mode);
+                s.entity_layer.resize(s.sketch.entities.len(), None);
+                s.clicks.clear();
+                s.resolve();
+            } else {
+                s.clicks.push(snapped);
+            }
+        }
+        Tool::Arc3 => {
+            s.clicks.push(snapped);
+            if s.clicks.len() == 3 {
+                let (p0, p1, pm) = (s.clicks[0].0, s.clicks[1].0, s.clicks[2].0);
+                s.push_undo();
+                if s.sketch.add_arc_3pt(p0, pm, p1, s.construction_mode).is_some() {
+                    s.entity_layer.resize(s.sketch.entities.len(), None);
+                    s.resolve();
+                } else {
+                    s.pop_undo();
+                }
+                s.clicks.clear();
+            }
+        }
         Tool::Circle => {
             if let Some(c) = s.clicks.first().cloned() {
                 s.push_undo();
@@ -3020,6 +3112,38 @@ fn click_tool(s: &mut SketchSession, rect: Rect, hp: Pos2, additive: bool) {
             if let Some(Sel::Entity(e)) = s.pick(rect, hp) {
                 let q = s.to_sketch(rect, hp);
                 s.trim(e, q);
+            }
+        }
+        Tool::Extend => {
+            if let Some(Sel::Entity(e)) = s.pick(rect, hp) {
+                let q = s.to_sketch(rect, hp);
+                s.push_undo();
+                if s.sketch.extend_line(e, q) {
+                    s.resolve();
+                } else {
+                    s.pop_undo();
+                }
+            }
+        }
+        Tool::Mirror => {
+            if let Some(Sel::Entity(axis_e)) = s.pick(rect, hp) {
+                if let Some(Geom::Line { a, b }) = s.sketch.entities.get(axis_e.0 as usize).map(|e| e.geom) {
+                    let targets: Vec<EntityId> = s
+                        .selection
+                        .iter()
+                        .filter_map(|sel| match *sel {
+                            Sel::Entity(eid) if eid != axis_e => Some(eid),
+                            _ => None,
+                        })
+                        .collect();
+                    if !targets.is_empty() {
+                        let (pa, pb) = (s.sketch.points[a.0 as usize], s.sketch.points[b.0 as usize]);
+                        s.push_undo();
+                        s.sketch.mirror_entities(&targets, pa, pb);
+                        s.entity_layer.resize(s.sketch.entities.len(), None);
+                        s.resolve();
+                    }
+                }
             }
         }
         Tool::Dimension => {
@@ -4126,6 +4250,69 @@ fn draw(s: &SketchSession, ui: &Ui, rect: Rect, p: &egui::Painter) {
                     theme::TEXT_MUTED,
                 );
             }
+            (Tool::CenterRect, [c]) => {
+                let half = (q - c.0).abs();
+                let r = Rect::from_two_pos(to(c.0 - half), to(c.0 + half));
+                p.rect_stroke(r, 0.0, pv, egui::StrokeKind::Inside);
+                p.text(
+                    to(q) + vec2(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{:.2} × {:.2}", 2.0 * half.x, 2.0 * half.y),
+                    theme::mono(11.0),
+                    theme::TEXT_MUTED,
+                );
+            }
+            (Tool::Polygon, [c]) => {
+                let n = s.poly_sides.clamp(3, 64);
+                let r = c.0.distance(q);
+                let a0 = (q.y - c.0.y).atan2(q.x - c.0.x);
+                let mut pts: Vec<Pos2> = (0..=n)
+                    .map(|i| {
+                        let a = a0 + std::f64::consts::TAU * (i % n) as f64 / n as f64;
+                        to(c.0 + DVec2::new(a.cos(), a.sin()) * r)
+                    })
+                    .collect();
+                if pts.len() >= 2 {
+                    p.add(egui::Shape::line(std::mem::take(&mut pts), pv));
+                }
+                p.text(
+                    to(q) + vec2(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{n}-gon · R{:.2}", r),
+                    theme::mono(11.0),
+                    theme::TEXT_MUTED,
+                );
+            }
+            (Tool::Slot, [c1]) => {
+                p.line_segment([to(c1.0), to(q)], pv);
+            }
+            (Tool::Slot, [c1, c2]) => {
+                let r = seg_dist(q, c1.0, c2.0).max(0.25);
+                let v = c2.0 - c1.0;
+                let len = v.length();
+                if len > 1e-6 {
+                    let dir = v / len;
+                    let perp = DVec2::new(-dir.y, dir.x);
+                    p.line_segment([to(c1.0 - perp * r), to(c2.0 - perp * r)], pv);
+                    p.line_segment([to(c2.0 + perp * r), to(c1.0 + perp * r)], pv);
+                    p.circle_stroke(to(c1.0), r as f32 * s.scale, pv);
+                    p.circle_stroke(to(c2.0), r as f32 * s.scale, pv);
+                }
+                p.text(
+                    to(q) + vec2(12.0, 12.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("W {:.2}", 2.0 * r),
+                    theme::mono(11.0),
+                    theme::TEXT_MUTED,
+                );
+            }
+            (Tool::Arc3, [p0]) => {
+                p.line_segment([to(p0.0), to(q)], pv);
+            }
+            (Tool::Arc3, [p0, p1]) => {
+                p.line_segment([to(p0.0), to(q)], pv);
+                p.line_segment([to(q), to(p1.0)], pv);
+            }
             (Tool::Circle, [c]) => {
                 p.circle_stroke(to(c.0), c.0.distance(q) as f32 * s.scale, pv);
                 p.text(
@@ -4626,7 +4813,7 @@ mod tests {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        };
+         ext: None };
         let mut doc = Document::new("Link");
         let mut a = Sketch::new("A", Plane::XY);
         a.circle(DVec2::new(20.0, 15.0), 5.0);

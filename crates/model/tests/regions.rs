@@ -25,7 +25,7 @@ fn cut_two_thirds_of_a_ring_leaves_one_third() {
     let rs = doc.add_sketch(rs);
     let body = BodyId::of(doc.add_feature(
         "Ring",
-        FeatureKind::Extrude { sketch: rs, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: rs, profiles: ProfileSel::All, distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     let ring_vol = PI * (11.4f64.powi(2) - 9.8f64.powi(2)) * 5.0;
     assert!((vol(&mut doc, body) - ring_vol).abs() < 1e-3);
@@ -46,7 +46,7 @@ fn cut_two_thirds_of_a_ring_leaves_one_third() {
     let cs = doc.add_sketch(cs);
     doc.add_feature(
         "Cut",
-        FeatureKind::Extrude { sketch: cs, profiles: ProfileSel::Containing(pick), distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body) },
+        FeatureKind::Extrude { sketch: cs, profiles: ProfileSel::Containing(pick), distance: 5.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::Cut, target: Some(body), ext: None },
     );
     let left = vol(&mut doc, body);
     assert!((left - ring_vol / 3.0).abs() < 1e-3, "{left} vs {}", ring_vol / 3.0);
@@ -64,7 +64,7 @@ fn all_matches_the_old_fill() {
     let sid = doc.add_sketch(s);
     let b = BodyId::of(doc.add_feature(
         "E",
-        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 2.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::All, distance: 2.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     assert!((vol(&mut doc, b) - PI * (11.4f64.powi(2) - 9.8f64.powi(2)) * 2.0).abs() < 1e-3);
 }

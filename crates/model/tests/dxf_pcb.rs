@@ -110,7 +110,7 @@ fn plate(doc: &mut Document) -> BodyId {
             draft_deg: 0.0.into(),
             op: BoolOp::NewBody,
             target: None,
-        },
+         ext: None },
     ))
 }
 

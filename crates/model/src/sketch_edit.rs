@@ -875,4 +875,221 @@ impl Sketch {
             }
         }
     }
+
+    /// Add a straight slot between centers `c1` and `c2` with half-width `radius`:
+    /// 2 parallel lines + 2 tangent 180° CCW arcs.
+    pub fn add_slot(&mut self, c1: DVec2, c2: DVec2, radius: f64, construction: bool) -> Vec<EntityId> {
+        let v = c2 - c1;
+        let len = v.length();
+        if len < 1e-6 || radius < 1e-6 {
+            return Vec::new();
+        }
+        let dir = v / len;
+        let perp = DVec2::new(-dir.y, dir.x);
+        let p_c1 = self.add_point(c1);
+        let p_c2 = self.add_point(c2);
+        let p1_top = self.add_point(c1 + perp * radius);
+        let p1_bot = self.add_point(c1 - perp * radius);
+        let p2_top = self.add_point(c2 + perp * radius);
+        let p2_bot = self.add_point(c2 - perp * radius);
+        // Bottom line p1_bot -> p2_bot, right arc p2_bot -> p2_top (CCW around c2),
+        // top line p2_top -> p1_top, left arc p1_top -> p1_bot (CCW around c1)
+        let l1 = self.add_entity(Geom::Line { a: p1_bot, b: p2_bot }, construction);
+        let a2 = self.add_entity(Geom::Arc { center: p_c2, start: p2_bot, end: p2_top }, construction);
+        let l2 = self.add_entity(Geom::Line { a: p2_top, b: p1_top }, construction);
+        let a1 = self.add_entity(Geom::Arc { center: p_c1, start: p1_top, end: p1_bot }, construction);
+        self.constrain(Constraint::Parallel(l1, l2));
+        self.constrain(Constraint::Equal(l1, l2));
+        self.constrain(Constraint::Tangent(l1, a2));
+        self.constrain(Constraint::Tangent(l2, a2));
+        self.constrain(Constraint::Tangent(l2, a1));
+        self.constrain(Constraint::Tangent(l1, a1));
+        vec![l1, a2, l2, a1]
+    }
+
+    /// Add a regular `sides`-gon centered at `center` with one vertex at `vertex`.
+    pub fn add_polygon(&mut self, center: DVec2, vertex: DVec2, sides: usize, construction: bool) -> Vec<EntityId> {
+        let n = sides.clamp(3, 64);
+        let r = center.distance(vertex);
+        if r < 1e-6 {
+            return Vec::new();
+        }
+        let a0 = (vertex.y - center.y).atan2(vertex.x - center.x);
+        let pts: Vec<PointId> = (0..n)
+            .map(|i| {
+                let a = a0 + std::f64::consts::TAU * (i as f64) / (n as f64);
+                self.add_point(center + DVec2::new(a.cos(), a.sin()) * r)
+            })
+            .collect();
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let e = self.add_entity(Geom::Line { a: pts[i], b: pts[(i + 1) % n] }, construction);
+            out.push(e);
+        }
+        for i in 1..n {
+            self.constrain(Constraint::Equal(out[0], out[i]));
+        }
+        out
+    }
+
+    /// Add a CCW arc passing through 3 points (`start`, `through`, `end`).
+    pub fn add_arc_3pt(&mut self, start: DVec2, through: DVec2, end: DVec2, construction: bool) -> Option<EntityId> {
+        // Circumcenter of (start, through, end)
+        let ax = start.x;
+        let ay = start.y;
+        let bx = through.x;
+        let by = through.y;
+        let cx = end.x;
+        let cy = end.y;
+        let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+        if d.abs() < 1e-9 {
+            return None;
+        }
+        let a2 = ax * ax + ay * ay;
+        let b2 = bx * bx + by * by;
+        let c2 = cx * cx + cy * cy;
+        let ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+        let uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+        let center = DVec2::new(ux, uy);
+        // If (start -> through -> end) is CW, swap start & end so the arc is CCW
+        let ccw = (through - start).perp_dot(end - start) > 0.0;
+        let (p_start, p_end) = if ccw { (start, end) } else { (end, start) };
+        let pc = self.add_point(center);
+        let ps = self.add_point(p_start);
+        let pe = self.add_point(p_end);
+        Some(self.add_entity(Geom::Arc { center: pc, start: ps, end: pe }, construction))
+    }
+
+    /// Mirror `entities` across the infinite line through `axis_a` and `axis_b`.
+    pub fn mirror_entities(&mut self, entities: &[EntityId], axis_a: DVec2, axis_b: DVec2) -> Vec<EntityId> {
+        let dir = (axis_b - axis_a).normalize_or_zero();
+        if dir == DVec2::ZERO {
+            return Vec::new();
+        }
+        let reflect = |p: DVec2| {
+            let v = p - axis_a;
+            let proj = axis_a + dir * v.dot(dir);
+            proj * 2.0 - p
+        };
+        let mut pt_map = std::collections::HashMap::<PointId, PointId>::new();
+        let mut mirror_pt = |sk: &mut Sketch, pid: PointId| -> PointId {
+            if let Some(&q) = pt_map.get(&pid) {
+                return q;
+            }
+            let p = sk.points[pid.0 as usize];
+            let np = sk.add_point(reflect(p));
+            pt_map.insert(pid, np);
+            np
+        };
+        let mut out = Vec::new();
+        for &eid in entities {
+            let Some(e) = self.entities.get(eid.0 as usize).cloned() else { continue };
+            let geom = match e.geom {
+                Geom::Line { a, b } => {
+                    let na = mirror_pt(self, a);
+                    let nb = mirror_pt(self, b);
+                    Geom::Line { a: na, b: nb }
+                }
+                Geom::Circle { center, radius } => {
+                    let nc = mirror_pt(self, center);
+                    Geom::Circle { center: nc, radius }
+                }
+                Geom::Arc { center, start, end } => {
+                    // Reflection reverses orientation, so swap start & end to preserve CCW
+                    let nc = mirror_pt(self, center);
+                    let ns = mirror_pt(self, end);
+                    let ne = mirror_pt(self, start);
+                    Geom::Arc { center: nc, start: ns, end: ne }
+                }
+            };
+            out.push(self.add_entity(geom, e.construction));
+        }
+        out
+    }
+
+    /// Extend whichever endpoint of line `entity` is closer to `near` along its ray
+    /// to the nearest intersection with another sketch entity.
+    pub fn extend_line(&mut self, entity: EntityId, near: DVec2) -> bool {
+        let Some(e) = self.entities.get(entity.0 as usize) else { return false };
+        let Geom::Line { a, b } = e.geom else { return false };
+        let (pa, pb) = (self.points[a.0 as usize], self.points[b.0 as usize]);
+        let extend_a = near.distance(pa) < near.distance(pb);
+        let (moving_id, origin, other) = if extend_a { (a, pa, pb) } else { (b, pb, pa) };
+        let dir = (origin - other).normalize_or_zero();
+        if dir == DVec2::ZERO {
+            return false;
+        }
+        let mut best: Option<(f64, DVec2)> = None;
+        for (i, o) in self.entities.iter().enumerate() {
+            if i == entity.0 as usize {
+                continue;
+            }
+            match o.geom {
+                Geom::Line { a: oa, b: ob } => {
+                    let (p0, p1) = (self.points[oa.0 as usize], self.points[ob.0 as usize]);
+                    let v = p1 - p0;
+                    let den = dir.perp_dot(v);
+                    if den.abs() < 1e-10 {
+                        continue;
+                    }
+                    let w = p0 - origin;
+                    let t = w.perp_dot(v) / den;
+                    let u = w.perp_dot(dir) / den;
+                    if t > 1e-5 && (-1e-6..=1.0 + 1e-6).contains(&u) {
+                        let hit = origin + dir * t;
+                        if best.is_none_or(|(bt, _)| t < bt) {
+                            best = Some((t, hit));
+                        }
+                    }
+                }
+                Geom::Circle { center, radius } => {
+                    let c = self.points[center.0 as usize];
+                    let oc = origin - c;
+                    let b_coef = oc.dot(dir);
+                    let c_coef = oc.length_squared() - radius * radius;
+                    let disc = b_coef * b_coef - c_coef;
+                    if disc >= 0.0 {
+                        let sq = disc.sqrt();
+                        for t in [-b_coef - sq, -b_coef + sq] {
+                            if t > 1e-5 && best.is_none_or(|(bt, _)| t < bt) {
+                                best = Some((t, origin + dir * t));
+                            }
+                        }
+                    }
+                }
+                Geom::Arc { center, start, end } => {
+                    let (c, ps, pe) = (
+                        self.points[center.0 as usize],
+                        self.points[start.0 as usize],
+                        self.points[end.0 as usize],
+                    );
+                    let r = c.distance(ps);
+                    let oc = origin - c;
+                    let b_coef = oc.dot(dir);
+                    let c_coef = oc.length_squared() - r * r;
+                    let disc = b_coef * b_coef - c_coef;
+                    if disc >= 0.0 {
+                        let sq = disc.sqrt();
+                        let a0 = (ps.y - c.y).atan2(ps.x - c.x);
+                        let sweep = ((pe.y - c.y).atan2(pe.x - c.x) - a0).rem_euclid(std::f64::consts::TAU);
+                        for t in [-b_coef - sq, -b_coef + sq] {
+                            if t > 1e-5 {
+                                let hit = origin + dir * t;
+                                let ah = ((hit.y - c.y).atan2(hit.x - c.x) - a0).rem_euclid(std::f64::consts::TAU);
+                                if ah <= sweep + 1e-4 && best.is_none_or(|(bt, _)| t < bt) {
+                                    best = Some((t, hit));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, hit)) = best {
+            self.points[moving_id.0 as usize] = hit;
+            true
+        } else {
+            false
+        }
+    }
 }

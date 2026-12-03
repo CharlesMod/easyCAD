@@ -493,7 +493,7 @@ fn wizard_box(w: f64, d: f64, corner_r: f64, kind: JointKind) -> (easycad_model:
     let s = doc.add_sketch(s);
     let b = BodyId::of(doc.add_feature(
         "Base",
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 30.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: 30.0.into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ));
     doc.add_feature(
         "Top edges",

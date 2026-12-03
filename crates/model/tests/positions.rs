@@ -17,7 +17,7 @@ fn block(doc: &mut Document, name: &str, lo: DVec3, hi: DVec3) -> BodyId {
     let s = doc.add_sketch(s);
     BodyId::of(doc.add_feature(
         name,
-        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: (hi.z - lo.z).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None },
+        FeatureKind::Extrude { sketch: s, profiles: ProfileSel::All, distance: (hi.z - lo.z).into(), symmetric: false, reverse: false, draft_deg: 0.0.into(), op: BoolOp::NewBody, target: None, ext: None },
     ))
 }
 

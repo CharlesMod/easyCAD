@@ -27,7 +27,7 @@ fn run(fx: &'static str, sk: u32, mask: usize, op: BoolOp, symmetric: bool, targ
     let target = if op == BoolOp::NewBody { None } else { Some(BodyId { feature: FeatureId(target_feature), index: 0 }) };
     let f = doc.add_feature(
         "Extrude 10",
-        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::Containing(pick), distance: 10.0.into(), symmetric, reverse: false, draft_deg: 0.0.into(), op, target },
+        FeatureKind::Extrude { sketch: sid, profiles: ProfileSel::Containing(pick), distance: 10.0.into(), symmetric, reverse: false, draft_deg: 0.0.into(), op, target, ext: None },
     );
     let r = doc.regenerate();
     let ok = !r.errors().iter().any(|(id, _)| *id == f);
