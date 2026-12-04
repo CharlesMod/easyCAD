@@ -517,8 +517,14 @@ impl EasyCadApp {
     }
 
     pub fn request_preview(&mut self) {
-        let wait = if self.dragging { 0.03 } else { DEBOUNCE };
-        self.preview_dirty = Some(self.now + wait);
+        if self.dragging {
+            // Leading throttle while dragging: keep an already-scheduled preview
+            // timer instead of pushing it back every frame, so the 3D preview
+            // tracks continuous mouse motion live instead of freezing until pause.
+            self.preview_dirty.get_or_insert(self.now + 0.016);
+        } else {
+            self.preview_dirty = Some(self.now + DEBOUNCE);
+        }
         self.cache.hot = None;
     }
 
