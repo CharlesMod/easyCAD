@@ -3380,6 +3380,30 @@ fn value_input(s: &mut SketchSession, ui: &mut Ui, rect: Rect) {
                                 s.input_fresh = true;
                             }
                         }
+                        let mut param_names: Vec<String> = s.values.keys().cloned().collect();
+                        param_names.sort();
+                        let ac_sel_id = te_id.with("sk_ac_sel");
+                        let mut ac_sel: usize = ui.data(|d| d.get_temp(ac_sel_id).unwrap_or(0));
+                        let pre_sugg = widgets::suggestions_with_values(&text, &param_names, &s.values);
+                        let mut ac_filled = false;
+                        if !pre_sugg.is_empty() {
+                            if ac_sel >= pre_sugg.len() {
+                                ac_sel = 0;
+                            }
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                                ac_sel = (ac_sel + 1) % pre_sugg.len();
+                            }
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                                ac_sel = (ac_sel + pre_sugg.len() - 1) % pre_sugg.len();
+                            }
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                                widgets::apply_completion(&mut text, &pre_sugg[ac_sel].0);
+                                widgets::set_cursor_to_end(ui.ctx(), te_id, &text);
+                                ac_filled = true;
+                                ac_sel = 0;
+                            }
+                            ui.data_mut(|d| d.insert_temp(ac_sel_id, ac_sel));
+                        }
                         let field_w = if dim_mode {
                             (text.chars().count().max(3) as f32 * 8.0 + 6.0).min(220.0)
                         } else {
@@ -3392,7 +3416,7 @@ fn value_input(s: &mut SketchSession, ui: &mut Ui, rect: Rect) {
                                 .desired_width(field_w)
                                 .frame(egui::Frame::NONE),
                         );
-                        typed = r.changed();
+                        typed = r.changed() || ac_filled;
                         r.request_focus();
                         let v =
                             crate::widgets::eval(text.trim().trim_start_matches('='), &s.values);
@@ -3402,14 +3426,89 @@ fn value_input(s: &mut SketchSession, ui: &mut Ui, rect: Rect) {
                                 .color(theme::ACCENT_LINK),
                         );
                         if let Ok(v) = v {
-                            if text.starts_with('=') {
+                            if text.starts_with('=') || text.trim().parse::<f64>().is_err() {
                                 ui.label(widgets::muted(format!("= {v:.2}")));
                             }
+                        }
+                        let sugg = widgets::suggestions_with_values(&text, &param_names, &s.values);
+                        if !sugg.is_empty() {
+                            if ac_sel >= sugg.len() {
+                                ac_sel = 0;
+                            }
+                            let ptr = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+                            let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
+                            let ac_pos = r.rect.left_bottom() + vec2(0.0, 6.0);
+                            egui::Area::new(te_id.with("sk_ac"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(ac_pos)
+                                .show(ui.ctx(), |ui| {
+                                    widgets::card_frame().inner_margin(Margin::same(4)).show(ui, |ui| {
+                                        let w = r.rect.width().max(200.0);
+                                        ui.set_min_width(w);
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        for (i, (name, help)) in sugg.iter().enumerate() {
+                                            let (row_rect, row_resp) =
+                                                ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+                                            let hovered = row_resp.hovered()
+                                                || ptr.is_some_and(|p| row_rect.contains(p));
+                                            if hovered {
+                                                ac_sel = i;
+                                            }
+                                            let selected = i == ac_sel;
+                                            if selected || hovered {
+                                                ui.painter().rect_filled(
+                                                    row_rect,
+                                                    4.0,
+                                                    if hovered {
+                                                        theme::ACCENT.gamma_multiply(0.24)
+                                                    } else {
+                                                        theme::ACCENT.gamma_multiply(0.14)
+                                                    },
+                                                );
+                                            }
+                                            let mut row_ui = ui.new_child(
+                                                egui::UiBuilder::new()
+                                                    .max_rect(row_rect.shrink2(vec2(6.0, 0.0)))
+                                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                            );
+                                            row_ui.label(
+                                                RichText::new(name)
+                                                    .font(theme::mono(12.0))
+                                                    .color(if selected { theme::TEXT_STRONG } else { theme::TEXT }),
+                                            );
+                                            row_ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(help)
+                                                            .font(theme::mono(10.5))
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                },
+                                            );
+                                            if row_resp.clicked()
+                                                || (primary_pressed && ptr.is_some_and(|p| row_rect.contains(p)))
+                                            {
+                                                widgets::apply_completion(&mut text, name);
+                                                widgets::set_cursor_to_end(ui.ctx(), te_id, &text);
+                                                typed = true;
+                                                ac_sel = 0;
+                                            }
+                                        }
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            RichText::new("↑↓ select · Tab or click to fill")
+                                                .size(10.0)
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                    });
+                                });
+                            ui.data_mut(|d| d.insert_temp(ac_sel_id, ac_sel));
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             done = true;
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Tab)) && s.tool == Tool::Rect {
+                        if !ac_filled && ui.input(|i| i.key_pressed(egui::Key::Tab)) && s.tool == Tool::Rect {
                             s.input2 = Some(text.clone());
                             s.input_second = true;
                             s.input_live = true;

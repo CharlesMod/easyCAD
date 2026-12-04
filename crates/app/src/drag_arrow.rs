@@ -330,15 +330,29 @@ struct HandleGeom {
     spec: Spec,
     tail: Pos2,
     tip: Pos2,
-    /// Visual unit direction of the arrow (flipped when value < 0).
-    vis_dir: egui::Vec2,
     /// Screen-space unit direction of `+spec.dir` (for drag projection).
     pos_dir: egui::Vec2,
     /// Length of a 40-pt world probe projected on screen (small = steep viewing angle).
     screen_probe_len: f32,
     chip_rect: Rect,
-    badge: String,
-    col: Color32,
+}
+
+fn clamp_rect(r: Rect, bounds: Rect) -> Rect {
+    let b = bounds.shrink(8.0);
+    let mut min = r.min;
+    if min.x + r.width() > b.right() {
+        min.x = (b.right() - r.width()).max(b.left());
+    }
+    if min.x < b.left() {
+        min.x = b.left();
+    }
+    if min.y + r.height() > b.bottom() {
+        min.y = (b.bottom() - r.height()).max(b.top());
+    }
+    if min.y < b.top() {
+        min.y = b.top();
+    }
+    Rect::from_min_size(min, r.size())
 }
 
 /// Draw the arrow(s) and run their drag. True while any arrow owns the pointer.
@@ -376,25 +390,22 @@ pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -
         // Point outward along the pull direction: flip arrowhead when value < 0.
         let vis_dir = if value < -1e-6 { -pos_dir } else { pos_dir };
         let tip = tail + vis_dir * LEN;
-        let (col, op_tag) = arrow_accent(app, spec.handle, value);
+        let (_, op_tag) = arrow_accent(app, spec.handle, value);
         let badge = match op_tag {
             Some(tag) => format!("{} mm · {tag}", value_text(value)),
             None => format!("{} mm", value_text(value)),
         };
-        let galley = painter.layout_no_wrap(badge.clone(), theme::mono(11.5), theme::TEXT_STRONG);
-        let pad = vec2(7.0, 3.5);
+        let galley = painter.layout_no_wrap(badge, theme::mono(11.5), theme::TEXT_STRONG);
+        let pad = vec2(8.0, 4.0);
         let bpos = tip + vec2(12.0, -galley.size().y * 0.5 - pad.y);
-        let chip_rect = Rect::from_min_size(bpos, galley.size() + pad * 2.0);
+        let chip_rect = clamp_rect(Rect::from_min_size(bpos, galley.size() + pad * 2.0), rect);
         handles.push(HandleGeom {
             spec,
             tail,
             tip,
-            vis_dir,
             pos_dir,
             screen_probe_len,
             chip_rect,
-            badge,
-            col,
         });
     }
     if handles.is_empty() {
@@ -530,40 +541,89 @@ pub fn arrow(app: &mut EasyCadApp, ui: &Ui, rect: Rect, resp: &egui::Response) -
             }
         }
 
-        // Shaft + solid triangle arrowhead
+        // Sculpted Fusion-style arrow with crisp dark outline for contrast over any surface
         let perp = vec2(-vis_dir.y, vis_dir.x);
-        let head_len = if hot { 14.5 } else { 12.0 };
-        let head_half = if hot { 6.8 } else { 5.4 };
-        let neck = tip - vis_dir * head_len;
+        let head_len = if hot { 18.0 } else { 15.0 };
+        let head_half = if hot { 7.5 } else { 6.0 };
+        let barb = tip - vis_dir * head_len;
+        let notch = tip - vis_dir * (head_len * 0.78);
+        let outline = Color32::from_rgba_unmultiplied(12, 14, 18, if hot { 210 } else { 155 });
+        let highlight = Color32::from_rgba_unmultiplied(255, 255, 255, if hot { 110 } else { 65 });
+
         if hot {
-            painter.line_segment([tail, neck], Stroke::new(8.0, col.gamma_multiply(0.22)));
+            // Soft outer glow on hover/drag
+            painter.line_segment([tail, notch], Stroke::new(10.0, col.gamma_multiply(0.20)));
         }
-        painter.line_segment([tail, neck], Stroke::new(if hot { 3.6 } else { 2.6 }, col));
+        // Dark contrast halo behind shaft & grip ring
+        painter.line_segment([tail, notch], Stroke::new(if hot { 6.0 } else { 4.8 }, outline));
+        painter.circle_filled(tail, if hot { 6.6 } else { 5.4 }, outline);
+
+        // Main shaft
+        painter.line_segment([tail, notch], Stroke::new(if hot { 3.4 } else { 2.6 }, col));
+
+        // Sculpted barbed arrowhead (dark outline + solid fill + subtle 3D specular edge)
+        let poly = vec![
+            tip,
+            barb + perp * head_half,
+            notch,
+            barb - perp * head_half,
+        ];
         painter.add(egui::Shape::convex_polygon(
-            vec![tip, neck + perp * head_half, neck - perp * head_half],
+            vec![tip, barb + perp * (head_half + 1.4), notch - vis_dir * 1.0, barb - perp * (head_half + 1.4)],
+            outline,
+            Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![poly[0], poly[1], poly[2]],
             col,
             Stroke::NONE,
         ));
-        painter.circle(tail, if hot { 5.2 } else { 4.2 }, theme::CARD, Stroke::new(1.8, col));
+        painter.add(egui::Shape::convex_polygon(
+            vec![poly[0], poly[2], poly[3]],
+            col.gamma_multiply(0.84),
+            Stroke::NONE,
+        ));
+        painter.line_segment([tip, barb + perp * head_half], Stroke::new(1.0, highlight));
 
-        // Always-visible compact distance chip beside the tip (highlighted on hover/drag).
+        // Tail grip ring
+        painter.circle(tail, if hot { 5.0 } else { 4.0 }, theme::CARD, Stroke::new(2.0, col));
+
+        // Always-visible compact distance chip beside the tip (clamped inside viewport).
+        let chip_hover = !is_dragged && pointer.is_some_and(|p| h.chip_rect.expand(2.0).contains(p));
         let badge = match op_tag {
             Some(tag) => format!("{} mm · {tag}", value_text(val)),
             None => format!("{} mm", value_text(val)),
         };
-        let galley = painter.layout_no_wrap(badge, theme::mono(if hot { 12.0 } else { 11.0 }), if hot { theme::TEXT_STRONG } else { theme::TEXT });
-        let pad = vec2(7.0, 3.5);
+        let galley = painter.layout_no_wrap(
+            badge,
+            theme::mono(if hot { 12.0 } else { 11.0 }),
+            if hot { theme::TEXT_STRONG } else { theme::TEXT },
+        );
+        let pad = vec2(8.0, 4.0);
         let bpos = tip + vec2(12.0, -galley.size().y * 0.5 - pad.y);
-        let brect = Rect::from_min_size(bpos, galley.size() + pad * 2.0);
-        let bg = if hot { theme::CARD.gamma_multiply(0.97) } else { theme::CARD.gamma_multiply(0.82) };
-        let border = if hot { Stroke::new(1.2, col) } else { Stroke::new(1.0, col.gamma_multiply(0.45)) };
-        painter.rect(brect, 5.0, bg, border, egui::StrokeKind::Outside);
-        painter.galley(bpos + pad, galley, if hot { theme::TEXT_STRONG } else { theme::TEXT });
+        let brect = clamp_rect(Rect::from_min_size(bpos, galley.size() + pad * 2.0), rect);
+        let bg = if hot || chip_hover {
+            theme::CARD.gamma_multiply(0.98)
+        } else {
+            theme::CARD.gamma_multiply(0.86)
+        };
+        let border = if hot || chip_hover {
+            Stroke::new(1.3, col)
+        } else {
+            Stroke::new(1.0, col.gamma_multiply(0.5))
+        };
+        painter.rect_filled(brect.translate(vec2(0.0, 1.5)), 6.0, Color32::from_rgba_unmultiplied(0, 0, 0, 90));
+        painter.rect(brect, 6.0, bg, border, egui::StrokeKind::Outside);
+        painter.galley(brect.min + pad, galley, if hot { theme::TEXT_STRONG } else { theme::TEXT });
 
         if is_dragged {
             if let Some(st) = step_hint {
+                let hint_pos = pos2(
+                    brect.left().min(rect.right() - 280.0).max(rect.left() + 8.0),
+                    (brect.bottom() + 4.0).min(rect.bottom() - 18.0),
+                );
                 painter.text(
-                    brect.left_bottom() + vec2(0.0, 4.0),
+                    hint_pos,
                     egui::Align2::LEFT_TOP,
                     format!("Step {} mm · Shift coarse · Ctrl fine · Alt free · Esc cancel", value_text(st)),
                     theme::prop(10.5),

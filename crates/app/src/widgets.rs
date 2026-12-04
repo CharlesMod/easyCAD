@@ -75,31 +75,64 @@ pub fn trailing_ident(text: &str) -> &str {
 
 /// Autocomplete suggestions for the identifier at the end of `text`.
 pub fn suggestions(text: &str, names: &[String]) -> Vec<(String, String)> {
+    suggestions_with_values(text, names, &Values::new())
+}
+
+/// Autocomplete suggestions with live parameter values (prefix matches first,
+/// then case-insensitive substring matches).
+pub fn suggestions_with_values(
+    text: &str,
+    names: &[String],
+    values: &Values,
+) -> Vec<(String, String)> {
     let id = trailing_ident(text);
     if id.is_empty() {
         return Vec::new();
     }
+    let id_low = id.to_ascii_lowercase();
     let in_call = text[..text.len() - id.len()].trim_end().ends_with(',') || text.contains('(');
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut prefix: Vec<(String, String)> = Vec::new();
+    let mut substr: Vec<(String, String)> = Vec::new();
     for n in names {
-        if n.starts_with(id) && n != id {
-            out.push((n.clone(), "parameter".into()));
+        let n_low = n.to_ascii_lowercase();
+        if n_low == id_low && n == id {
+            continue;
+        }
+        let hint = match values.get(n) {
+            Some(v) => crate::units::len_u(*v),
+            None => "parameter".into(),
+        };
+        if n_low.starts_with(&id_low) {
+            prefix.push((n.clone(), hint));
+        } else if id_low.len() >= 2 && n_low.contains(&id_low) {
+            substr.push((n.clone(), hint));
         }
     }
     for (f, help) in FUNCTIONS {
-        if f.starts_with(id) {
-            out.push((f.to_string(), help.to_string()));
+        if f.to_ascii_lowercase().starts_with(&id_low) {
+            prefix.push((f.to_string(), help.to_string()));
         }
     }
     if in_call {
         for c in CLASSES {
-            if c.starts_with(id) && *c != id {
-                out.push((c.to_string(), "fit class".into()));
+            let c_low = c.to_ascii_lowercase();
+            if c_low.starts_with(&id_low) && *c != id {
+                prefix.push((c.to_string(), "fit class".into()));
             }
         }
     }
-    out.truncate(8);
-    out
+    prefix.extend(substr);
+    prefix.truncate(8);
+    prefix
+}
+
+/// Move a `TextEdit`'s caret to the end of `text` after programmatic completion.
+pub fn set_cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, id);
+    }
 }
 
 /// Replace the trailing identifier with `completion`.
@@ -150,6 +183,36 @@ pub fn expr_field(
         theme::BORDER_INPUT
     };
     let mut fit_changed = false;
+    let sel_id = id.with("ac_sel");
+    let rect_id = id.with("ac_rect");
+    let had_focus = ui.memory(|m| m.has_focus(id));
+    let mut tab_completed = false;
+    let mut sel_idx: usize = ui.data(|d| d.get_temp(sel_id).unwrap_or(0));
+
+    // Intercept Tab / Up / Down BEFORE TextEdit processes them (otherwise egui's
+    // TextEdit moves focus away on Tab before we ever see the keypress!).
+    if had_focus {
+        let pre_sugg = suggestions_with_values(text, env.names, env.values);
+        if !pre_sugg.is_empty() {
+            if sel_idx >= pre_sugg.len() {
+                sel_idx = 0;
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                sel_idx = (sel_idx + 1) % pre_sugg.len();
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                sel_idx = (sel_idx + pre_sugg.len() - 1) % pre_sugg.len();
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                apply_completion(text, &pre_sugg[sel_idx].0);
+                set_cursor_to_end(ui.ctx(), id, text);
+                tab_completed = true;
+                sel_idx = 0;
+            }
+            ui.data_mut(|d| d.insert_temp(sel_id, sel_idx));
+        }
+    }
+
     let inner = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let te = egui::TextEdit::singleline(text)
@@ -180,54 +243,113 @@ pub fn expr_field(
         resp
     });
     let mut resp = inner.inner;
-    // autocomplete popup
-    if resp.has_focus() {
-        let sugg = suggestions(text, env.names);
-        if !sugg.is_empty() {
-            let accept_tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
-            if accept_tab {
-                apply_completion(text, &sugg[0].0);
-                resp.mark_changed();
-                ui.memory_mut(|m| m.request_focus(id));
-            } else {
-                let pos = resp.rect.left_bottom() + vec2(0.0, 2.0);
-                egui::Area::new(id.with("ac"))
-                    .order(egui::Order::Tooltip)
-                    .fixed_pos(pos)
-                    .show(ui.ctx(), |ui| {
-                        card_frame().inner_margin(Margin::same(4)).show(ui, |ui| {
-                            ui.set_min_width(resp.rect.width().max(180.0));
-                            for (i, (s, help)) in sugg.iter().enumerate() {
-                                let r = ui.horizontal(|ui| {
-                                    ui.label(RichText::new(s).font(theme::mono(12.0)).color(
-                                        if i == 0 {
-                                            theme::TEXT_STRONG
-                                        } else {
-                                            theme::TEXT
-                                        },
-                                    ));
-                                    ui.label(RichText::new(help).small().color(theme::TEXT_MUTED));
-                                });
-                                let r = ui.interact(
-                                    r.response.rect,
-                                    id.with(("ac", i)),
-                                    Sense::click(),
-                                );
-                                if r.clicked() {
-                                    apply_completion(text, s);
-                                    ui.memory_mut(|m| m.request_focus(id));
-                                }
-                            }
-                            ui.label(
-                                RichText::new("Tab completes")
-                                    .small()
-                                    .color(theme::TEXT_FAINT),
-                            );
-                        });
-                    });
-            }
-        }
+    if tab_completed {
+        resp.mark_changed();
+        ui.memory_mut(|m| m.request_focus(id));
     }
+
+    // Autocomplete popup: keep alive through mouse-down on the popup so clicking
+    // a suggestion row always lands cleanly before focus drops.
+    let prev_popup_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(rect_id));
+    let ptr = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let clicking_popup = prev_popup_rect
+        .zip(ptr)
+        .is_some_and(|(r, p)| r.expand(2.0).contains(p));
+    let show_popup = resp.has_focus() || (had_focus && clicking_popup);
+    let mut popup_picked = false;
+    if show_popup {
+        let sugg = suggestions_with_values(text, env.names, env.values);
+        if !sugg.is_empty() {
+            if sel_idx >= sugg.len() {
+                sel_idx = 0;
+            }
+            let pos = resp.rect.left_bottom() + vec2(0.0, 2.0);
+            let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
+            let area_resp = egui::Area::new(id.with("ac"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos)
+                .show(ui.ctx(), |ui| {
+                    card_frame().inner_margin(Margin::same(4)).show(ui, |ui| {
+                        let w = resp.rect.width().max(210.0);
+                        ui.set_min_width(w);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for (i, (s, help)) in sugg.iter().enumerate() {
+                            let (row_rect, row_resp) =
+                                ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+                            let hovered = row_resp.hovered()
+                                || ptr.is_some_and(|p| row_rect.contains(p));
+                            if hovered {
+                                sel_idx = i;
+                            }
+                            let selected = i == sel_idx;
+                            if selected || hovered {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    4.0,
+                                    if hovered {
+                                        theme::ACCENT.gamma_multiply(0.24)
+                                    } else {
+                                        theme::ACCENT.gamma_multiply(0.14)
+                                    },
+                                );
+                            }
+                            let mut row_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(row_rect.shrink2(vec2(6.0, 0.0)))
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            row_ui.label(
+                                RichText::new(s)
+                                    .font(theme::mono(12.0))
+                                    .color(if selected { theme::TEXT_STRONG } else { theme::TEXT }),
+                            );
+                            row_ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(help)
+                                            .font(theme::mono(10.5))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                },
+                            );
+                            if row_resp.clicked()
+                                || (primary_pressed && ptr.is_some_and(|p| row_rect.contains(p)))
+                            {
+                                apply_completion(text, s);
+                                set_cursor_to_end(ui.ctx(), id, text);
+                                resp.mark_changed();
+                                ui.memory_mut(|m| m.request_focus(id));
+                                popup_picked = true;
+                                sel_idx = 0;
+                            }
+                        }
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new("↑↓ select · Tab or click to fill")
+                                .size(10.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                });
+            ui.data_mut(|d| {
+                d.insert_temp(rect_id, area_resp.response.rect);
+                d.insert_temp(sel_id, sel_idx);
+            });
+        } else {
+            ui.data_mut(|d| d.remove::<egui::Rect>(rect_id));
+        }
+    } else {
+        ui.data_mut(|d| {
+            d.remove::<egui::Rect>(rect_id);
+            d.remove::<usize>(sel_id);
+        });
+    }
+    let value = if tab_completed || popup_picked {
+        eval(text, env.values)
+    } else {
+        value
+    };
     let tip = match &value {
         Ok(v) if text.trim().parse::<f64>().is_err() || crate::units::inch() => {
             format!("= {}", crate::units::len_u(*v))
@@ -238,8 +360,9 @@ pub fn expr_field(
     if !tip.is_empty() {
         resp = resp.on_hover_text(tip);
     }
-    let committed =
-        resp.lost_focus() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+    let committed = !popup_picked
+        && !tab_completed
+        && (resp.lost_focus() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))));
     ExprOut {
         changed: resp.changed(),
         committed,
